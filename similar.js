@@ -8,7 +8,7 @@
  * 列表页走 runVariants()，发布页由 SIMILAR_PUBLISH.variant 触发 applyVariant()。
  */
 (() => {
-  const VERSION = '0.9.12';
+  const VERSION = '0.9.13';
   if (window.__doudianSimilar) return;
   window.__doudianSimilar = VERSION;
 
@@ -265,10 +265,14 @@
   }
 
   /** 表格是否还在加载（有遮罩/骨架时先别动，容易点到旧数据） */
+  /**
+   * 列表是否还在转圈。要求**真的可见**：这些 class 里有几个（loading-wrapper / spin-container）
+   * 常常一直挂载在 DOM 里、只是 display:none，用 querySelector 判会把每次搜索都空等满 12 秒。
+   */
   function listBusy() {
-    return Boolean(document.querySelector(
+    return Array.from(document.querySelectorAll(
       '.semi-spin-spinning, .ant-spin-spinning, [class*="table-loading"], [class*="loading-mask"], [class*="loading-wrapper"], [class*="spin-container"]'
-    ));
+    )).some(visible);
   }
 
   /**
@@ -796,7 +800,9 @@
     if (!typed || norm(input.value) !== norm(want)) setNativeValue(input, want);
     await sleep(250);
 
+    let byChars = false;
     if (norm(input.value) !== norm(want)) {
+      byChars = true;
       // 逐字符键入：keydown → insertText → keyup
       try {
         if (input.select) input.select();
@@ -811,11 +817,11 @@
         } catch {
           /* 忽略 */
         }
-        await sleep(40);
+        await sleep(25);
       }
       await sleep(150);
     }
-    logStep(`写入搜索框后：${describeInput(input)}`);
+    logStep(`写入搜索框后：${describeInput(input)}${byChars ? '（回读不等，改成逐字符键入）' : ''}`);
     return norm(input.value) === norm(want);
   }
 
@@ -825,18 +831,24 @@
    * 这里绝对不能再用「页面上已经出现这个 ID」当搜索成功的证据：未筛选的列表里
    * 本来就可能有这个商品（比如刚发过的那个正排在第一位），一进循环就命中，
    * 会让所有搜索动作全被跳过 —— 这就是「填了 ID 但根本没搜」的根因。
-   * 唯一可信的证据是：表格内容在本次动作后发生了**稳定**变化（连续 600ms 不变），
+   * 唯一可信的证据是：表格内容在本次动作后发生了**稳定**变化（连续静止一段），
    * 且新指纹不为空（空指纹是加载中的骨架屏）。
+   *
+   * 静止窗口 600ms → 350ms：骨架屏 → 空表 → 数据这串中间态通常只停留 100~300ms，
+   * 350ms 够挡住；再短（<250ms）就会把渲到一半的表格当成最终结果。
+   * 采样前 1.5 秒用 120ms 一探（平台一般 1~3 秒内就回，早一点发现就少等一拍），
+   * 之后退回 250ms，别一直高频读 DOM。后台标签被钳到 1s，密采样也不会更差。
    */
   async function waitStableRefresh(beforePrint, timeout) {
+    const stableMs = 350;
     const startedAt = Date.now();
     let candidate = '';
     let candidateAt = 0;
     while (Date.now() - startedAt < timeout) {
       const print = listPrint();
       if (print && print !== beforePrint) {
-        if (print === candidate && Date.now() - candidateAt >= 600) {
-          logStep(`列表已刷新：${listRows().length} 行`);
+        if (print === candidate && Date.now() - candidateAt >= stableMs) {
+          logStep(`列表已刷新：${listRows().length} 行（${Date.now() - startedAt}ms）`);
           return 'changed';
         }
         if (print !== candidate) {
@@ -846,7 +858,7 @@
       } else {
         candidate = '';
       }
-      await sleep(250);
+      await sleep(Date.now() - startedAt < 1500 ? 120 : 250);
     }
     return null;
   }
@@ -869,15 +881,49 @@
   }
 
   /**
+   * 按一次回车，再按「列表本来有几件」挑判据：
+   *
+   * - 列表本来多件（≥2 行）：搜索一定会让表格变，直接等它稳定刷新；
+   *   旧版这里固定等 4 秒「只剩 1 行 + ID 命中」，多件列表根本等不到，纯空转。
+   * - 列表本来只剩这一件：搜它不会让表格发生任何变化，只能靠静态证据认，
+   *   1.5 秒够用（平台把结果刷成 1 行是同一批数据，没有额外延迟）。
+   *
+   * 这不是 0.8.5 那个被删掉的捷径：那条只认「页面上存在这个 ID」，多件列表也会命中；
+   * 这里要求列表确实只剩这一行，多件列表绝不会走静态证据。
+   */
+  async function tryEnterAndRefresh(input, id, beforePrint, beforeCount) {
+    const rows = listRows().length;
+    const singleRow = beforeCount === null || beforeCount === undefined ? rows <= 1 : beforeCount <= 1;
+
+    pressKey(input, 'Enter', 13);
+
+    if (singleRow) {
+      const state = await waitFor(() => staticSearchEvidence(id), 1500, 120);
+      if (state) {
+        logStep(`列表本来就只有这一件商品（${state}），按搜索生效处理`);
+        return 'static';
+      }
+      // 静态证据没成立：可能平台已经开始刷新了，交给通用判据接着看
+    } else {
+      logStep(`列表本来 ${rows} 行，按「表格变化」判据等刷新，不空等静态证据`);
+    }
+
+    const changed = await waitStableRefresh(beforePrint, singleRow ? 4000 : 6000);
+    logStep(`尝试「回车」→ ${changed || '列表未刷新'}`);
+    return changed;
+  }
+
+  /**
    * 按顺序尝试触发搜索，直到列表稳定刷新为止。
    * 每一步都写日志：下次出问题能直接看出"哪个动作真的让列表变了"。
+   * skipEnter：调用方已经按过回车（tryEnterAndRefresh），别再重复同一个动作白等一轮。
    */
-  async function triggerSearch(input, id, beforePrint) {
+  async function triggerSearch(input, id, beforePrint, { skipEnter = false } = {}) {
     const attempts = [
-      { name: '回车', timeout: 6000, run: () => pressKey(input, 'Enter', 13) },
+      { name: '回车', timeout: 5000, run: () => pressKey(input, 'Enter', 13) },
       {
         name: '点「查询」按钮',
-        timeout: 15000,
+        timeout: 12000,
         run: () => {
           const button = findSearchButton(input);
           if (!button) {
@@ -890,7 +936,7 @@
       },
       {
         name: '再回车 + 点「查询」',
-        timeout: 9000,
+        timeout: 7000,
         run: () => {
           pressKey(input, 'Enter', 13);
           const button = findSearchButton(input);
@@ -900,7 +946,7 @@
       },
       {
         name: '点搜索图标',
-        timeout: 10000,
+        timeout: 8000,
         run: () => {
           const icon = findSearchIcon(input);
           if (!icon) return false;
@@ -910,7 +956,7 @@
       },
       {
         name: '失焦提交',
-        timeout: 8000,
+        timeout: 5000,
         run: () => {
           input.blur();
           if (document.body && document.body.click) document.body.click();
@@ -919,7 +965,7 @@
       }
     ];
 
-    for (const attempt of attempts) {
+    for (const attempt of skipEnter ? attempts.slice(1) : attempts) {
       const acted = attempt.run();
       if (acted === false) {
         logStep(`尝试「${attempt.name}」：页面上找不到对应元素，跳过`);
@@ -967,13 +1013,18 @@
    * 裂变链接只调用一次；旧链上新每条调用一次。
    */
   async function searchSource(id, label) {
+    const searchFrom = Date.now();
     const input = await waitFor(findSearchInput, 15000, 300);
     if (!input) {
       throw new Error('没找到商品列表的搜索框，请确认当前页是「商品管理 → 商品列表」');
     }
 
-    // 上一轮的刷新可能还没结束，先等表格停下来，否则输入会被骨架屏/遮罩吃掉
-    await waitFor(() => !listBusy(), 12000, 300);
+    // 上一轮的刷新可能还没结束，先等表格停下来，否则输入会被骨架屏/遮罩吃掉。
+    // 这里的花费写进日志：它是「填 ID 之前那一段等待」的主要来源，出问题要能看见。
+    const idleFrom = Date.now();
+    const idle = await waitFor(() => !listBusy(), 12000, 300);
+    const idleMs = Date.now() - idleFrom;
+    if (idleMs > 800) logStep(`等列表停止转圈用了 ${idleMs}ms${idle ? '' : '（12 秒没停，照样往下走）'}`);
 
     report(`${label}搜索商品 ${id}…`);
     // 指纹必须基于「已经有数据」的列表：空列表渲染成有数据不能算"搜索刷新了"
@@ -982,21 +1033,14 @@
     const beforePrint = listPrint();
     const beforeCount = resultCount();
     logStep(`搜索前：${listRows().length} 行，计数 ${beforeCount === null ? '未知' : beforeCount}，指纹（前 60 字）：${beforePrint.slice(0, 60) || '（空）'}`);
+    const typedAt = Date.now();
     const typed = await typeSearchId(input, id);
     if (!typed) throw new Error(`没能把「${id}」写进搜索框，请手动点一下搜索框后再重新开始`);
+    logStep(`填 ID 用了 ${Date.now() - typedAt}ms`);
 
-    // 快速通道：列表本来就只有这一件商品时，搜它不会让表格内容发生任何变化，
-    // 「列表已刷新」判据等满 6 秒也等不到（这就是实测里列表只有 1 条时那次失败）。
-    // 先按一次回车，再用几秒确认「只剩 1 行 + 精确命中这个 ID」。
-    // 注意这不是 0.8.5 那个被删掉的捷径：那条只认"页面上存在这个 ID"，
-    // 列表还有 3 件时也会命中；这里要求列表确实只剩这一行，多件列表绝不会走这条。
-    pressKey(input, 'Enter', 13);
-    let state = await waitFor(() => staticSearchEvidence(id), 4000, 300);
-    if (state) logStep(`列表本来就只有这一件商品（${state}），按搜索生效处理`);
-
-    // 否则依次尝试 回车 → 查询按钮 → 再回车+查询 → 搜索图标 → 失焦提交，
-    // 直到列表稳定刷新才算搜索成功；绝不假设"已经搜过"
-    if (!state) state = await triggerSearch(input, id, beforePrint);
+    const judgeFrom = Date.now();
+    let state = await tryEnterAndRefresh(input, id, beforePrint, beforeCount);
+    if (!state) state = await triggerSearch(input, id, beforePrint, { skipEnter: true });
     if (!state) {
       // 动作链跑完表格还是没变，最后再确认一次静态证据（可能是刷新期间短暂空表导致快速通道没赶上）
       const staticReason = staticSearchEvidence(id);
@@ -1028,7 +1072,7 @@
 
     // 走到这里才能用「共 1 件商品」兜底，因为列表确实换了一批数据；
     // 兜底还要求页面留下「搜过这个 ID」的物证，否则宁可跳过
-    let found = await waitFor(() => findUniqueResult(id, { beforePrint, requireEvidence: true, input }), 7000, 400);
+    let found = await waitFor(() => findUniqueResult(id, { beforePrint, requireEvidence: true, input }), 5000, 250);
     if (!found) {
       // 少数情况下列表短暂闪了一下却没真搜，补一次「查询」再等，避免误判该商品不存在
       const retry = findSearchButton(input);
@@ -1042,6 +1086,7 @@
       throw new Error(`搜索后只看到一条结果，但页面上找不到「${id}」的痕迹，无法确认是不是这条商品，已跳过（建议在列表显示「商品ID」列）`);
     }
     if (!found || !found.el) throw new Error(`搜索「${id}」后没在列表里找到该商品，可能还在加载或 ID 有误`);
+    logStep(`搜索 ${id} 结束：合计 ${Date.now() - searchFrom}ms（等列表停 ${idleMs}ms / 填 ID ${judgeFrom - typedAt}ms / 判定 ${Date.now() - judgeFrom}ms）`);
     return found;
   }
 
