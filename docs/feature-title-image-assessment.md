@@ -1089,3 +1089,64 @@ content script 不能 `import`，所以 `compass.js` 里复制了一份匹配与
   确认界面显示「已删除 2 条」「无数据 1 条」「上架未满 7 天 1 条」和批量剔除入口。
 
 版本 2.4.0。**只需重载扩展，不用 F5**（`compass.js` / `roster.js` 都是按需注入）。
+
+---
+
+## 二十七、2.4.1：拖入新表时报 `undefined (reading 'applied')`
+
+### 现场
+
+装好 2.4.0、已经核对过一轮名单之后，再拖一份新导出的表进第二步，界面报：
+
+```
+读取失败：Cannot read properties of undefined (reading 'applied')
+```
+
+连表都没读进来，第一步的预设也看不出问题。
+
+### 原因
+
+`loadFile()` 为了让「解析失败不污染当前状态」，先造了个临时对象再算：
+
+```js
+const next = { table: picked.rows, preset: state.preset, fileName: file.name, loadedAt: Date.now() };
+recompute(next);
+```
+
+这个临时对象只带了四样东西。而在 2.4.0 里 `recompute()` 新加了一段：
+
+```js
+if (state.roster.applied && state.roster.rows.length) { … }
+```
+
+`state.roster` 在这个临时对象上根本不存在 → `undefined.applied` 直接抛错，
+被 `catch` 接住，显示成「读取失败」。所以这是个必然复现的 bug：只要先核对过名单，
+再导入任何一份新表都会挂。第一次导入（没有名单）反而正常 —— 这也是它躲过一次手动测试的原因。
+
+### 修法
+
+两处一起改，缺一不可：
+
+1. 临时对象改成 `{ ...state, table, fileName, loadedAt }` —— 名单、剔除记录、
+   勾选状态都跟着走。换表之后按同一份名单重算一次，本来就该是这个语义
+   （新表里可能多了/少了商品，核对结果得跟着更新）；
+2. `recompute()` 里不再假设这两项存在：
+
+```js
+const roster = state.roster || { rows: [], applied: false };
+const excluded = state.excluded || new Set();
+```
+
+第 2 条是给后来人留的余地：这个函数以后还会被别的地方以「只带表」的方式调用，
+一次 `undefined` 就是一个白屏式的报错，而它跟业务无关。
+
+### 这次补的测试
+
+`tests/check-diagnose.js` 第 12 组从视图源码里把 `recompute` 本体抠出来直接跑
+（`new Function('D', …)`，就是 `check-compass.js` 验证两份实现同源时的做法）：
+
+- 只给 `{ table, preset, checked }`：不抛错、算得出 91 条 —— 正好复现上面那个崩溃点；
+- 给一份「已核对」的名单：零曝光那条被补进无数据；
+- 再给一条剔除记录：它从「已删除」里消失，条数少 1。
+
+版本 2.4.1。**只需重载扩展，不用 F5**。

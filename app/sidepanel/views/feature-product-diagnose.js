@@ -175,17 +175,20 @@ function recompute(state) {
     state.result = null;
     return;
   }
+  // 传进来的可能是只带 table 的临时对象（比如刚拖进来的新表），这两项缺了也要能算
+  const roster = state.roster || { rows: [], applied: false };
+  const excluded = state.excluded || new Set();
   try {
     const built = D.buildRecords(state.table);
     const today = new Date();
     const result = D.diagnose(built.records, state.preset, today);
 
     // 和商品管理名单对一遍：筛掉上架不满门槛的，才算真正的「没数据」
-    if (state.roster.applied && state.roster.rows.length) {
+    if (roster.applied && roster.rows.length) {
       const rec = D.reconcile({
         records: result.records,
         rawRecords: built.records,
-        roster: state.roster.rows,
+        roster: roster.rows,
         settings: state.preset,
         today,
       });
@@ -193,11 +196,11 @@ function recompute(state) {
       rec.added = result.summary.absent || 0;
 
       // 已剔除的「名单里没有」的链接不再回到结果里
-      const removed = rec.deleted.filter(item => state.excluded.has(item.id));
+      const removed = rec.deleted.filter(item => excluded.has(item.id));
       if (removed.length) {
         D.dropIds(result, new Set(removed.map(item => item.id)));
         rec.removed = removed;
-        rec.deleted = rec.deleted.filter(item => !state.excluded.has(item.id));
+        rec.deleted = rec.deleted.filter(item => !excluded.has(item.id));
       }
       rec.deletedIds = new Set(rec.deleted.map(item => item.id));
       result.reconcile = rec;
@@ -599,7 +602,14 @@ export async function render(ctx, feature) {
       const workbook = await parseWorkbook(file);
       const picked = pickSheet(workbook);
       if (!picked?.score) throw new Error('没在文件里认出商品明细表头（缺「商品编码」等列）');
-      const next = { table: picked.rows, preset: state.preset, fileName: file.name, loadedAt: Date.now() };
+      // 必须带上现有的名单与剔除记录：换成新表时要按同一份名单重算一次
+      const next = {
+        ...state,
+        table: picked.rows,
+        preset: state.preset,
+        fileName: file.name,
+        loadedAt: Date.now(),
+      };
       recompute(next);
       if (!next.result) throw new Error(next.status?.text || '这份表解析不出商品');
       await write(KEYS.diagnoseTable, { fileName: file.name, at: next.loadedAt, rows: picked.rows });
