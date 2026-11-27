@@ -21,6 +21,9 @@ import { stepper, wizardFoot, setStatus, statusLine, kvRow, inlineEmpty, section
 
 const STEP_TITLES = ['输入商品 ID', '确认任务', '执行与结果'];
 
+/** 抖店「商品管理」列表：复制出去的 ID 就是粘到这里的搜索框 */
+const PRODUCT_LIST_URL = 'https://fxg.jinritemai.com/ffa/g/list';
+
 let cache = null;
 let repaint = null;
 let offChange = null;
@@ -238,6 +241,18 @@ export async function render(ctx, feature) {
         sectionTitle('商品 ID', '只发已存在的商品。每行一个，粘贴表格整列也可以。'),
         textarea,
         h('div', { style: 'margin-top:8px' }, [countLine]),
+        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:10px' }, [
+          h('button', {
+            class: 'btn btn-sm', type: 'button',
+            title: '一行一个，粘到「商品管理」的搜索框',
+            onclick: event => copyWithFeedback(event.currentTarget, ids().join('\n'), { empty: '还没有可复制的 ID' }),
+          }, ['复制 ID 清单', h('span', { html: icon('copy') })]),
+          h('button', {
+            class: 'btn btn-sm btn-ghost', type: 'button',
+            title: `在新标签页打开抖店商品管理：${PRODUCT_LIST_URL}`,
+            onclick: () => chrome.tabs.create({ url: PRODUCT_LIST_URL }),
+          }, ['打开商品管理', h('span', { html: icon('external') })]),
+        ]),
         h('div', { class: 'form-row', style: 'margin-top:10px' }, [
           h('label', { class: 'form-label', text: '从表格读取' }),
           columnSelect,
@@ -259,6 +274,15 @@ export async function render(ctx, feature) {
       ]),
 
       h('div', { class: 'notice', style: 'margin-top:12px' }, [
+        h('span', { html: icon('info') }),
+        h('div', {}, [
+          h('div', { text: '旧链接还在售的话，建议先下架再跑：复制 ID → 商品管理搜索 → 勾选 → 批量下架。' }),
+          h('div', { style: 'margin-top:2px;opacity:.85' },
+            '下架后商品会从「售卖中」消失，回来先把列表切到「已下架」或「全部」，否则按 ID 搜不到。'),
+        ]),
+      ]),
+
+      h('div', { class: 'notice', style: 'margin-top:8px' }, [
         h('span', { html: icon('info') }),
         h('div', {}, [
           h('div', { text: '执行前先把抖店切到「商品列表」页。' }),
@@ -337,6 +361,11 @@ export async function render(ctx, feature) {
       ]),
 
       wizardFoot([
+        h('button', {
+          class: 'btn btn-ghost',
+          title: '开始前先把旧链接下架：一行一个，粘到商品管理的搜索框',
+          onclick: event => copyWithFeedback(event.currentTarget, list.join('\n'), { empty: '还没有可复制的 ID' }),
+        }, ['复制 ID 清单']),
         h('button', {
           class: 'btn',
           disabled: state.starting,
