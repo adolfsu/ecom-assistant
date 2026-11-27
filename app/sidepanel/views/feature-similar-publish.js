@@ -244,8 +244,8 @@ export async function render(ctx, feature) {
         h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:10px' }, [
           h('button', {
             class: 'btn btn-sm', type: 'button',
-            title: '一行一个，粘到「商品管理」的搜索框',
-            onclick: event => copyWithFeedback(event.currentTarget, ids().join('\n'), { empty: '还没有可复制的 ID' }),
+            title: '用英文逗号隔开，一次粘到「商品管理」的搜索框',
+            onclick: event => copyWithFeedback(event.currentTarget, ids().join(','), { empty: '还没有可复制的 ID' }),
           }, ['复制 ID 清单', h('span', { html: icon('copy') })]),
           h('button', {
             class: 'btn btn-sm btn-ghost', type: 'button',
@@ -363,8 +363,8 @@ export async function render(ctx, feature) {
       wizardFoot([
         h('button', {
           class: 'btn btn-ghost',
-          title: '开始前先把旧链接下架：一行一个，粘到商品管理的搜索框',
-          onclick: event => copyWithFeedback(event.currentTarget, list.join('\n'), { empty: '还没有可复制的 ID' }),
+          title: '开始前先把旧链接下架：逗号隔开，一次粘到商品管理的搜索框',
+          onclick: event => copyWithFeedback(event.currentTarget, list.join(','), { empty: '还没有可复制的 ID' }),
         }, ['复制 ID 清单']),
         h('button', {
           class: 'btn',
