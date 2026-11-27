@@ -7,7 +7,11 @@
  * 为什么要这一层：罗盘的指标是**可自定义**的，列数和顺序每次导出都可能不一样，
  * 平台改字段名也会随时发生。所以这里一律按**列名**认列，认不到就降级计算
  * （没有曝光支付率就用 成交人数/曝光人数，没有曝光点击率就用 点击/曝光），
- * 只要「商品编码 + 曝光 + 成交」在，这个功能就能出结果。
+ * 分类需要商品编码、商品点击人数和成交订单数。
+ *
+ * 罗盘只列有数据的商品，所以还要拿「抖店 › 商品管理」的在售名单对一遍：
+ * 名单里有、报表里没有的，才是真正的零曝光；报表里有、名单里没有的，是已删除。
+ * 这个比对在 reconcile()，纯函数，页面脚本只负责把名单抓回来。
  */
 
 /* ---------------- 列名 ---------------- */
@@ -27,7 +31,7 @@ export const ALIASES = {
   clickTimes: ['商品点击次数', '点击次数', '点击PV'],
   ctr: ['曝光点击率（人数）', '曝光点击率', '点击率'],
   buyers: ['成交人数', '支付人数'],
-  orders: ['成交订单数', '订单数', '支付订单数', '成交单量'],
+  orders: ['成交订单数', '订单数', '成交单数', '支付订单数', '成交单量'],
   amount: ['成交金额', '支付金额', '成交额'],
   payRate: ['曝光支付率（人数）', '曝光支付率', '支付率'],
   clickPayRate: ['点击支付率（人数）', '点击支付率', '转化率'],
@@ -173,6 +177,8 @@ export function buildRecords(rows, options = {}) {
   if (columns.id < 0) {
     throw new Error('这份表里找不到「商品编码」，确认导出的是电商罗盘 › 商品 的明细表');
   }
+  const missingMetrics = ['clicks', 'orders'].filter(key => !(columns[key] >= 0)).map(key => ALIASES[key][0]);
+  if (missingMetrics.length) throw new Error(`这份表缺少分类所需的「${missingMetrics.join('、')}」，请按预设重新导出商品明细`);
 
   const records = [];
   for (let index = headerIndex + 1; index < list.length; index++) {
@@ -192,7 +198,6 @@ export function buildRecords(rows, options = {}) {
       record[rate] = parseNumber(cell(row, columns, rate));
     }
     records.push(record);
-    void columns;
   }
 
   const missing = Object.keys(columns).filter(key => columns[key] < 0 && key !== 'period');
@@ -212,37 +217,127 @@ export function withDerived(record, today) {
 }
 
 /**
- * 用「商品列表」的在售名单补齐罗盘里没有的商品（罗盘只列有数据的，零曝光的压根不出现）。
- * 补进来的记录曝光、成交全 0，会被判成「30 天零曝光」。
+ * 罗盘结果 vs 商品管理名单。只按商品 ID 对齐，名称仅用于展示。
+ *
+ *   deleted  罗盘里有、名单里没有 → 已删除（或已下架）
+ *   absent   名单里有、罗盘报表里完全没有 → 没数据，再按上架时间分三种：
+ *              noData   上架已满 minAgeDays，确实没数据
+ *              tooNew   上架不满门槛，本来就被筛选条件排除，不算异常
+ *              unknown  名单上没读到上架时间，只能人工确认
+ *
+ * 比对基准是 **未筛选的报表行**（rawRecords），不是筛选后的结果：
+ * 一条上架不满 7 天的商品本来就不该出现在结果里，不能因此算「报表里没有数据」。
  */
-export function mergeRoster(records, roster, today) {
-  const known = new Set(records.map(item => item.id));
-  const added = [];
+export function reconcile({ records = [], rawRecords = [], roster = [], settings, today } = {}) {
+  const config = normalizePreset(settings);
+  const day = toDateOnly(today) || toDateOnly(new Date());
+  const rows = new Map();
   for (const item of Array.isArray(roster) ? roster : []) {
     const id = String(item && item.id ? item.id : '').trim();
-    if (!id || known.has(id)) continue;
-    known.add(id);
-    const listed = parseListedDate(item.listedAt);
-    const record = {
+    if (!id || rows.has(id)) continue;
+    rows.set(id, {
       id,
       name: String(item.name || '').trim(),
+      listedAt: String(item.listedAt || '').trim(),
+    });
+  }
+
+  const rawIds = new Set((Array.isArray(rawRecords) ? rawRecords : [])
+    .map(item => String(item && item.id ? item.id : '').trim()).filter(Boolean));
+
+  const deleted = [];
+  for (const item of records || []) {
+    if (!item || !item.id || rows.has(item.id)) continue;
+    deleted.push({ id: item.id, name: item.name || '', verdict: item.verdict || '' });
+  }
+
+  const absent = [];
+  const summary = { roster: rows.size, matched: 0, deleted: deleted.length, noData: 0, tooNew: 0, unknown: 0, skippedWord: 0 };
+  for (const item of rows.values()) {
+    if (rawIds.has(item.id)) { summary.matched++; continue; }
+    if (config.excludeWords.some(word => item.name.includes(word))) { summary.skippedWord++; continue; }
+    const listed = parseListedDate(item.listedAt);
+    const age = listed ? dayDiff(listed, day) : null;
+    let reason = 'noData';
+    if (age === null) reason = 'unknown';
+    else if (config.minAgeDays > 0 && age < config.minAgeDays) reason = 'tooNew';
+    summary[reason] += 1;
+    absent.push({ ...item, age, reason });
+  }
+
+  return {
+    rosterCount: rows.size,
+    deleted,
+    absent,
+    summary,
+    settings: config,
+  };
+}
+
+/**
+ * 把「名单里有、报表里没有、上架已达标」的链接补进结果，落在「无数据链接」。
+ * 上架时间未知的不补 —— 分不清是被筛掉还是真没数据，留在核对面板里给人工看。
+ * 返回补入条数。
+ */
+export function mergeAbsent(result, absent, today) {
+  if (!result || !result.groups || !Array.isArray(absent)) return 0;
+  const day = toDateOnly(today) || toDateOnly(new Date());
+  const known = new Set((result.records || []).map(item => item.id));
+  let added = 0;
+  for (const item of absent) {
+    if (!item || !item.id || item.reason !== 'noData' || known.has(item.id)) continue;
+    const listed = parseListedDate(item.listedAt);
+    const record = withDerived({
+      id: item.id,
+      name: item.name || '',
       listedAt: listed ? formatDate(listed) : '',
       listedDate: listed,
       exposure: 0, exposureTimes: 0, clicks: 0, clickTimes: 0,
       buyers: 0, orders: 0, amount: 0, adCost: 0,
       ctr: 0, payRate: 0, clickPayRate: 0,
       from: 'roster',
-    };
-    added.push(withDerived(record, today));
+    }, day);
+    record.group = 'noData';
+    record.verdict = GROUP_LABELS.noData;
+    record.watch = `商品管理里有、罗盘报表里没有；上架 ${record.age} 天已达标`;
+    result.groups.noData.push(record);
+    known.add(item.id);
+    added += 1;
   }
-  return { records: records.concat(added), added };
+  if (added) {
+    result.records = Object.values(result.groups).flat();
+    result.summary.total = result.records.length;
+    result.summary.absent = added;
+  }
+  return added;
+}
+
+/** 从结果里摘掉指定 ID（用于「一键剔除」名单里已经没有的链接），返回摘掉的条数 */
+export function dropIds(result, ids) {
+  if (!result || !result.groups) return 0;
+  const set = ids instanceof Set ? ids : new Set(ids || []);
+  if (!set.size) return 0;
+  let removed = 0;
+  for (const key of Object.keys(result.groups)) {
+    const keep = [];
+    for (const item of result.groups[key]) {
+      if (set.has(item.id)) removed += 1;
+      else keep.push(item);
+    }
+    result.groups[key] = keep;
+  }
+  result.records = (result.records || []).filter(item => !set.has(item.id));
+  result.summary.total = result.records.length;
+  result.summary.removed = (result.summary.removed || 0) + removed;
+  return removed;
 }
 
 /* ---------------- 预设 ---------------- */
 
 export const DEFAULT_PRESET = {
   minAgeDays: 7,        // 只看上架满 N 天的；0 = 不限
-  lowExposure: 20,      // 30 天曝光低于这个数，视为「没被推过」
+  minClicks: 10,        // 周期内商品点击人数
+  minOrders: 1,         // 周期内成交订单数
   template: 'slim',     // slim | full
   prefix: '商品体检',    // 导出文件名前缀
   excludeWords: '',     // 逗号分隔，名称里含这些词就不看
@@ -252,13 +347,19 @@ function sanitize(text) {
   return String(text || '').replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20);
 }
 
+function threshold(value, fallback) {
+  if (value == null || String(value).trim() === '') return fallback;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+}
+
 export function normalizePreset(preset) {
   const merged = { ...DEFAULT_PRESET, ...(preset || {}) };
   const minAge = Number(merged.minAgeDays);
-  const lowExposure = Number(merged.lowExposure);
   return {
     minAgeDays: Number.isFinite(minAge) && minAge > 0 ? Math.round(minAge) : 0,
-    lowExposure: Number.isFinite(lowExposure) && lowExposure > 0 ? lowExposure : DEFAULT_PRESET.lowExposure,
+    minClicks: threshold(merged.minClicks, DEFAULT_PRESET.minClicks),
+    minOrders: threshold(merged.minOrders, DEFAULT_PRESET.minOrders),
     template: merged.template === 'full' ? 'full' : 'slim',
     // 前缀会进文件名，斜杠、冒号这类字符直接洗掉，免得下载时被浏览器改名
     prefix: sanitize(String(merged.prefix || DEFAULT_PRESET.prefix).trim()) || DEFAULT_PRESET.prefix,
@@ -268,117 +369,62 @@ export function normalizePreset(preset) {
 
 /* ---------------- 判定 ---------------- */
 
-export function median(values) {
-  const list = (Array.isArray(values) ? values : []).filter(value => Number.isFinite(value)).sort((a, b) => a - b);
-  if (!list.length) return 0;
-  const middle = Math.floor(list.length / 2);
-  return list.length % 2 ? list[middle] : (list[middle - 1] + list[middle]) / 2;
-}
-
 /**
- * 分两档，不给「该怎么改」的建议：
- *   确定处理 —— 脚本能替你下的结论：没曝光、或者曝光极低又零成交
- *   待判断   —— 只给数字和「该看什么」，改不改、要不要加量由人定
- *   正常     —— 折叠隐藏
+ * 四类的顺序就是结果页的分组顺序，也是最该看的顺序：
+ * 没数据 → 没流量 → 没成交 → 正常。按成交漏斗走，不留「均低于标准」这种含糊说法。
  */
-function judge(record, basis) {
-  const zero = record.exposure <= 0;
-  const dead = record.exposure < basis.lowExposure && record.orders === 0;
-  const big = record.exposure >= basis.medExposure;
-  const lowPay = basis.medPayRate > 0 && record.payRate < basis.lowPayRate;
+export const GROUP_LABELS = {
+  noData: '无数据链接',
+  noTraffic: '无流量链接',
+  noOrder: '无成交链接',
+  normal: '正常链接',
+};
 
-  if (zero && record.orders === 0) {
-    return { verdict: '确定处理', tag: '30天零曝光', watch: '确认还在售、类目对不对；多半只能换新链接' };
-  }
-  if (dead) {
-    return { verdict: '确定处理', tag: '曝光极低·零成交', watch: '30 天只有 ' + Math.round(record.exposure) + ' 次曝光，没人看到也就没人买' };
-  }
-  if (record.orders === 0 && big) {
-    return { verdict: '待判断', tag: '有量零成交', watch: '看主图、价格、详情，再看评价' };
-  }
-  if (record.orders === 0) {
-    return { verdict: '待判断', tag: '缺量零成交', watch: '看标题、类目，判断值不值得留' };
-  }
-  if (lowPay) {
-    return { verdict: '待判断', tag: '低效出单', watch: '成交效率 ' + (record.payRate * 100).toFixed(2) + '%（中位 ' + (basis.medPayRate * 100).toFixed(2) + '%），看价格、详情' };
-  }
-  if (!big) {
-    return { verdict: '待判断', tag: '小曝光能出单', watch: '曝光少但能出单，判断值不值得加量' };
-  }
-  return { verdict: '正常', tag: '正常', watch: '保持，留意退款率和广告费比' };
-}
-
-const VERDICT_ORDER = { 确定处理: 1, 待判断: 2, 正常: 3 };
+export const GROUP_HINTS = {
+  noData: '周期内曝光、点击、成交都是 0',
+  noTraffic: '有曝光，但点击低于门槛',
+  noOrder: '点击够了，成交低于门槛',
+  normal: '成交达到门槛',
+};
 
 /**
- * 主入口。返回 { records, summary, thresholds, skipped }。
- * 排序：确定处理在前，组内「确定处理」按曝光从低到高（最死的先处理），
- * 「待判断」按曝光从高到低（花了最多曝光的先看）。
+ * 分类只回答「这条链接卡在哪一步」：
+ *   曝光 0 且点击 0 且成交 0 → 无数据（名单里补进来的也归这里）
+ *   成交达标                  → 正常（点击少但能出单的不算问题）
+ *   点击达标、成交没达标      → 无成交
+ *   点击也没达标              → 无流量
  */
 export function diagnose(rawRecords, preset, today) {
   const settings = normalizePreset(preset);
   const day = toDateOnly(today) || toDateOnly(new Date());
-
-  let skippedAge = 0;
-  let skippedWord = 0;
-  let skippedNoDate = 0;
-  const kept = [];
-
+  const groups = Object.fromEntries(Object.keys(GROUP_LABELS).map(key => [key, []]));
+  const summary = { total: 0, skippedAge: 0, skippedWord: 0, skippedNoDate: 0 };
   for (const raw of rawRecords) {
     const record = withDerived(raw, day);
     if (settings.minAgeDays > 0) {
-      if (record.age === null) skippedNoDate++;
-      else if (record.age < settings.minAgeDays) { skippedAge++; continue; }
+      if (record.age === null) summary.skippedNoDate++;
+      else if (record.age < settings.minAgeDays) { summary.skippedAge++; continue; }
     }
-    if (settings.excludeWords.some(word => record.name.includes(word))) { skippedWord++; continue; }
-    kept.push(record);
+    if (settings.excludeWords.some(word => record.name.includes(word))) { summary.skippedWord++; continue; }
+
+    const lowClicks = record.clicks < settings.minClicks;
+    const lowOrders = record.orders < settings.minOrders;
+    const zero = record.exposure === 0 && record.clicks === 0 && record.orders === 0 && record.amount === 0;
+    let key;
+    if (zero) key = 'noData';
+    else if (!lowOrders) key = 'normal';
+    else if (!lowClicks) key = 'noOrder';
+    else key = 'noTraffic';
+
+    const basis = `点击 ${record.clicks} ${lowClicks ? '<' : '≥'} ${settings.minClicks}，成交 ${record.orders} ${lowOrders ? '<' : '≥'} ${settings.minOrders}`;
+    record.group = key;
+    record.verdict = GROUP_LABELS[key];
+    record.watch = zero ? `曝光 ${record.exposure}、点击 0、成交 0；${basis}` : basis;
+    groups[key].push(record);
+    summary.total++;
   }
-
-  const exposures = kept.map(item => item.exposure);
-  const medExposure = median(exposures);
-  let paySamples = kept.filter(item => item.orders > 0 && item.exposure >= medExposure).map(item => item.payRate);
-  if (!paySamples.length) paySamples = kept.filter(item => item.orders > 0).map(item => item.payRate);
-  const medPayRate = median(paySamples);
-
-  const basis = {
-    medExposure,
-    medPayRate,
-    lowPayRate: medPayRate / 2,
-    lowExposure: settings.lowExposure,
-  };
-
-  const records = kept.map(record => {
-    const verdict = judge(record, basis);
-    return { ...record, ...verdict };
-  });
-
-  records.sort((left, right) => {
-    const order = VERDICT_ORDER[left.verdict] - VERDICT_ORDER[right.verdict];
-    if (order) return order;
-    if (left.verdict === '确定处理') return left.exposure - right.exposure;
-    if (left.verdict === '待判断') return right.exposure - left.exposure;
-    return right.amount - left.amount;
-  });
-
-  const exposureTotal = records.reduce((sum, item) => sum + item.exposure, 0);
-  const dealItems = records.filter(item => item.verdict === '确定处理');
-  const dealExposure = dealItems.reduce((sum, item) => sum + item.exposure, 0);
-  const summary = {
-    total: records.length,
-    deal: dealItems.length,
-    judge: records.filter(item => item.verdict === '待判断').length,
-    normal: records.filter(item => item.verdict === '正常').length,
-    zero: records.filter(item => item.exposure <= 0).length,
-    exposureTotal,
-    dealExposure,
-    dealExposureShare: exposureTotal > 0 ? dealExposure / exposureTotal : 0,
-    amountTotal: records.reduce((sum, item) => sum + item.amount, 0),
-    skippedAge,
-    skippedWord,
-    skippedNoDate,
-  };
-
-  return { records, summary, thresholds: basis, settings };
+  summary.counts = Object.fromEntries(Object.entries(groups).map(([key, items]) => [key, items.length]));
+  return { records: Object.values(groups).flat(), groups, summary, settings };
 }
 
 /* ---------------- 导出 ---------------- */
@@ -394,15 +440,15 @@ export const TEMPLATES = {
       { key: 'clicks', label: '点击人数' },
       { key: 'orders', label: '成交订单' },
       { key: 'amount', label: '成交金额' },
-      { key: 'verdict', label: '结论' },
-      { key: 'watch', label: '看点' },
+      { key: 'verdict', label: '分类' },
+      { key: 'watch', label: '分类依据' },
     ],
   },
   full: {
     label: '完整 · 17 列',
     columns: [
-      { key: 'verdict', label: '结论' },
-      { key: 'tag', label: '状态' },
+      { key: 'verdict', label: '分类' },
+      { key: 'buyers', label: '成交人数' },
       { key: 'id', label: '商品ID' },
       { key: 'name', label: '商品名称' },
       { key: 'listedAt', label: '上架时间' },
@@ -417,7 +463,7 @@ export const TEMPLATES = {
       { key: 'clickPayRate', label: '点击支付率', percent: true },
       { key: 'aov', label: '客单价' },
       { key: 'adCost', label: '广告消耗' },
-      { key: 'watch', label: '看点' },
+      { key: 'watch', label: '分类依据' },
     ],
   },
 };
@@ -469,12 +515,12 @@ export function suggestFileName(settings, counts, today) {
   return `${stamp}_${prefix}_${total}在售_${Number.isFinite(picked) ? picked : 0}待处理.csv`;
 }
 
-/** 交接给旧链上新：只取「确定处理」的 ID，去重保序 */
+/** 调用方传入已勾选的记录，交接的商品 ID 去重保序。 */
 export function idsForHandoff(records) {
   const seen = new Set();
   const ids = [];
   for (const record of records || []) {
-    if (record.verdict !== '确定处理') continue;
+    if (!record) continue;
     const id = String(record.id || '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);

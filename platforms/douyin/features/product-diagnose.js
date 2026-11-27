@@ -16,7 +16,7 @@ export default registerFeature({
   platformId: 'douyin',
   category: 'analyze',
   categoryLabel: '分析',
-  description: '先在电商罗盘 › 商品 一键按预设勾好导出列并导出，再把导出的表拖进来；自动标出该重做的低效链接，勾选后一键送去旧链上新。',
+  description: '按预设的周期和列导出罗盘商品明细。导入报表后按成交漏斗分四类，再抓商品管理名单核对：名单里有、报表没数据的补进「无数据」，报表有、名单没有的标出来一键剔除。',
   icon: 'search',
   status: 'available',
   legacyPanel: false,
@@ -28,8 +28,8 @@ export default registerFeature({
   caps: [CAP.START],
   executor: null,
   steps: [
-    { key: 'export', title: '罗盘导出', hint: '按预设一键勾好导出列，省得每次手点' },
+    { key: 'export', title: '罗盘导出', hint: '应用统计周期和列设置，下载当前商品明细' },
     { key: 'import', title: '导入与筛选', hint: '拖入罗盘导出，按预设自动筛一遍' },
-    { key: 'result', title: '结果与交接', hint: '勾选要重做的链接，导出或送去旧链上新' },
+    { key: 'result', title: '结果与交接', hint: '核对商品管理名单，勾选链接导出或送去旧链上新' },
   ],
 });

@@ -3,18 +3,20 @@
  *
  * 三步：
  *   ① 罗盘导出：按预设把「罗盘 › 商品」导出弹窗里的列勾好，一键导出（compass.js 在页面上跑）
- *   ② 拖入导出的表：按预设筛一遍，确定处理 / 待判断 / 正常 三档
+ *   ② 拖入导出的表，按点击人数和成交订单数分成四类
  *   ③ 看结果、勾选、导出或交接给旧链上新
  *
- * ①②③ 全在本机完成，不联网、不上传。①要碰页面，②③只读本地文件。
+ * 第三步还可以和「抖店 › 商品管理」的名单对一遍（roster.js 在页面上跑）：
+ * 名单有、报表没有的补成「无数据链接」；报表有、名单没有的标出来，一键剔除。
+ * 报表在本机分析，名单也只存在本机。
  */
 
 import { h, clear } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
-import { KEYS, read, write } from '../../shared/storage.js';
+import { KEYS, read, write, writeMany } from '../../shared/storage.js';
 import { parseWorkbook } from '../../shared/excel.js';
 import { downloadText } from '../../shared/download.js';
-import { stepper, sectionTitle, statusLine } from './wizard.js';
+import { stepper, sectionTitle, statusLine, setStatus, wizardFoot } from './wizard.js';
 import { resetCache as resetSimilarPublish } from './feature-similar-publish.js';
 import { ensureScript } from '../../../core/page-bridge.js';
 import { activeTab, toTab, MSG } from '../../../core/message-bus.js';
@@ -24,12 +26,14 @@ import * as CE from '../../shared/compass-export.js';
 const FALLBACK_STEPS = [
   { title: '罗盘导出', hint: '按预设勾好导出列' },
   { title: '导入与筛选', hint: '拖入罗盘导出，按预设筛一遍' },
-  { title: '结果与交接', hint: '勾选要重做的链接' },
+  { title: '结果与交接', hint: '核对名单、勾选要重做的链接' },
 ];
 const HOMEPAGE = 'douyin.similar-publish';
 const COMPASS_HOST = /^https?:\/\/compass\.jinritemai\.com\//i;
+const ROSTER_PAGE = /\/ffa\/g\/list|\/product\//i;
 
 let cache = null;
+let repaint = null;
 
 function blankState() {
   return {
@@ -37,9 +41,13 @@ function blankState() {
 
     /* 罗盘导出 */
     exportPreset: CE.normalizePreset(CE.DEFAULT_PRESET),
-    scan: null,            // {items:[{label,checked}], tabCount, at}
-    exportBusy: false,
-    exportLog: null,       // {ok, columns, failed, periodNote, toast, logs, error}
+    presets: [],           // 多套命名预设：{id,name,columns,period,strict,savedAt}
+    presetName: '',        // 「保存为预设」输入框里的名字
+    selectedPreset: '',    // 当前选中的已存预设 id
+    columnsOpen: false,
+    probe: null,
+    exportBusy: '',        // probe / export / import
+    exportLog: null,
     page: undefined,       // undefined=还没检测；null=没找到罗盘页
 
     /* 体检 */
@@ -50,7 +58,13 @@ function blankState() {
     preset: D.normalizePreset(D.DEFAULT_PRESET),
     result: null,
     checked: new Set(),
-    showNormal: false,
+    collapsedGroups: new Set(Object.keys(D.GROUP_LABELS)),
+    // 商品管理名单：rows 是抓到的 {id,name,listedAt}，applied 表示已经和报表对过
+    roster: { rows: [], total: 0, page: 0, at: 0, applied: false, hasNext: false },
+    rosterBusy: '',        // '' / page / all
+    rosterLog: [],
+    excluded: new Set(),   // 已剔除的「名单里没有」的 ID
+    searchRequest: 0,
     status: null,
   };
 }
@@ -59,20 +73,42 @@ async function restore() {
   const state = blankState();
   const compass = await read(KEYS.compassPreset, null);
   if (compass) state.exportPreset = CE.normalizePreset(compass);
-  // 还没读过页面时，先用推荐清单占位：清单在界面上必须是稳定的，
-  // 否则用户取消一列、那一列就从列表里消失了，勾不回来
-  if (!state.exportPreset.available.length) {
-    state.exportPreset.available = CE.DEFAULT_COLUMNS.slice();
+  const presets = await read(KEYS.compassPresets, null);
+  if (Array.isArray(presets)) {
+    state.presets = presets.filter(item => item && item.id && item.name)
+      .map(item => {
+        const { columns, period, strict } = CE.normalizePreset(item);
+        return { ...item, columns, period, strict };
+      });
+    const current = state.presets.find(item => item.period === state.exportPreset.period
+      && item.strict === state.exportPreset.strict
+      && JSON.stringify(item.columns) === JSON.stringify(state.exportPreset.columns));
+    if (current) {
+      state.selectedPreset = current.id;
+      state.presetName = current.name;
+    }
   }
   const data = await read(KEYS.diagnosePreset, null);
   if (data) state.preset = D.normalizePreset(data);
+  const savedRoster = await read(KEYS.diagnoseRoster, null);
+  if (savedRoster && Array.isArray(savedRoster.rows)) {
+    state.roster = {
+      rows: savedRoster.rows.filter(item => item && /^\d{6,}$/.test(String(item.id || ''))),
+      total: Number(savedRoster.total) || 0,
+      page: Number(savedRoster.page) || 0,
+      at: Number(savedRoster.at) || 0,
+      applied: Boolean(savedRoster.applied),
+      hasNext: Boolean(savedRoster.hasNext),
+    };
+    state.excluded = new Set(Array.isArray(savedRoster.excluded) ? savedRoster.excluded.map(String) : []);
+  }
   const saved = await read(KEYS.diagnoseTable, null);
   if (saved && Array.isArray(saved.rows) && saved.rows.length) {
     state.table = saved.rows;
     state.fileName = saved.fileName || '';
     state.loadedAt = Number(saved.at || 0);
     recompute(state);
-    state.step = 2;
+    state.step = state.result ? 2 : 1;
   }
   return state;
 }
@@ -81,15 +117,55 @@ async function restore() {
 
 async function findCompassTab() {
   const current = await activeTab();
-  if (current && COMPASS_HOST.test(String(current.url || ''))) return current;
+  const active = current && COMPASS_HOST.test(String(current.url || '')) ? current : null;
+  if (active && isProductList(active)) return active;
   const list = await chrome.tabs.query({ url: ['https://compass.jinritemai.com/*'] });
-  return (list || []).find(tab => tab && tab.id) || null;
+  const tabs = (list || []).filter(tab => tab && tab.id);
+  return tabs.find(tab => isProductList(tab) && tab.windowId === current?.windowId)
+    || tabs.find(isProductList) || (active && isCommodityPage(active) ? active : null)
+    || tabs.find(isCommodityPage) || active || tabs[0] || null;
 }
 
-/** 罗盘页面地址是不是「商品」板块（导出按钮只在那儿） */
-function isCommodityPage(url) {
-  const text = String(url || '');
-  return /\/commodity/i.test(text) || /product-list/i.test(text);
+function isProductList(tab) {
+  return /\/(?:commodity\/list|product[-_/]list)(?:[/?#]|$)/i.test(tab.url || '')
+    || /商品列表/.test(tab.title || '');
+}
+
+/** 旧版商品分析也有独立的导出弹窗。 */
+function isCommodityPage(tab) {
+  return isProductList(tab) || /\/commodity(?:[/?#]|$)/i.test(tab.url || '') || /商品分析/.test(tab.title || '');
+}
+
+async function connectCompass() {
+  const tab = await findCompassTab();
+  if (!tab) throw new Error('没找到电商罗盘标签页，请先打开「电商罗盘 › 商品」');
+  await ensureScript(tab.id, { ping: MSG.COMPASS_PING, file: 'compass.js' });
+  return tab;
+}
+
+/* ---------------- 页面（商品管理） ---------------- */
+
+function isRosterPage(tab) {
+  const url = String(tab && tab.url || '');
+  if (!/^https?:\/\/[^/]*jinritemai\.com\//i.test(url) || COMPASS_HOST.test(url)) return false;
+  return ROSTER_PAGE.test(url) || /商品管理|商品列表/.test(tab.title || '');
+}
+
+async function findRosterTab() {
+  const current = await activeTab();
+  if (isRosterPage(current)) return current;
+  const list = await chrome.tabs.query({ url: ['https://*.jinritemai.com/*'] });
+  const tabs = (list || []).filter(tab => tab && tab.id && !COMPASS_HOST.test(String(tab.url || '')));
+  return tabs.find(isRosterPage)
+    || tabs.find(tab => /fxg\.jinritemai\.com/i.test(String(tab.url || '')))
+    || null;
+}
+
+async function connectRoster() {
+  const tab = await findRosterTab();
+  if (!tab) throw new Error('没找到商品管理页，先在抖店后台打开「商品 › 商品管理」');
+  await ensureScript(tab.id, { ping: MSG.ROSTER_PING, file: 'roster.js' });
+  return tab;
 }
 
 /* ---------------- 计算 ---------------- */
@@ -101,10 +177,35 @@ function recompute(state) {
   }
   try {
     const built = D.buildRecords(state.table);
-    state.result = D.diagnose(built.records, state.preset, new Date());
-    state.missing = built.missing || Object.keys(built.columns).filter(key => built.columns[key] < 0);
-    // 默认只勾「确定处理」，其余留给人工判断
-    state.checked = new Set(D.idsForHandoff(state.result.records));
+    const today = new Date();
+    const result = D.diagnose(built.records, state.preset, today);
+
+    // 和商品管理名单对一遍：筛掉上架不满门槛的，才算真正的「没数据」
+    if (state.roster.applied && state.roster.rows.length) {
+      const rec = D.reconcile({
+        records: result.records,
+        rawRecords: built.records,
+        roster: state.roster.rows,
+        settings: state.preset,
+        today,
+      });
+      D.mergeAbsent(result, rec.absent, today);
+      rec.added = result.summary.absent || 0;
+
+      // 已剔除的「名单里没有」的链接不再回到结果里
+      const removed = rec.deleted.filter(item => state.excluded.has(item.id));
+      if (removed.length) {
+        D.dropIds(result, new Set(removed.map(item => item.id)));
+        rec.removed = removed;
+        rec.deleted = rec.deleted.filter(item => !state.excluded.has(item.id));
+      }
+      rec.deletedIds = new Set(rec.deleted.map(item => item.id));
+      result.reconcile = rec;
+    }
+
+    state.result = result;
+    state.missing = built.missing;
+    state.checked = new Set(state.result.records.filter(item => state.checked?.has(item.id)).map(item => item.id));
     state.status = null;
   } catch (error) {
     state.result = null;
@@ -112,14 +213,18 @@ function recompute(state) {
   }
 }
 
-/** 挑最像商品明细的那个工作表：列命中数最多的一张 */
+/** 优先使用具备分类所需三列的明细表，再按表头匹配数择优。 */
 function pickSheet(workbook) {
   let best = null;
   for (const sheet of workbook) {
     const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
     if (!rows.length) continue;
     const header = D.detectHeader(rows);
-    if (!best || header.score > best.score) best = { sheet, score: header.score, rows };
+    const columns = D.pickColumns(rows[header.index]);
+    const usable = columns.id >= 0 && columns.clicks >= 0 && columns.orders >= 0;
+    if (!best || (usable && !best.usable) || (usable === best.usable && header.score > best.score)) {
+      best = { usable, score: header.score, rows };
+    }
   }
   return best;
 }
@@ -136,12 +241,13 @@ export async function render(ctx, feature) {
   const root = h('div', { class: 'wizard' }, [stepsBox, body]);
 
   function draw() {
+    if (repaint && repaint !== draw) return repaint();
     clear(stepsBox);
     stepsBox.append(stepper({
       steps,
       current: state.step,
+      locked: Boolean(state.exportBusy),
       onJump: index => {
-        if (index === 1 && !state.result && !state.table) return;
         if (index === 2 && !state.result) return;
         state.step = index;
         draw();
@@ -151,14 +257,12 @@ export async function render(ctx, feature) {
     if (state.step === 0) body.append(stepExport());
     else if (state.step === 1) body.append(stepImport());
     else body.append(stepResult());
-    if (state.step === 0 && state.page === undefined) detectPage();
   }
 
   async function detectPage() {
-    const tab = await findCompassTab();
-    state.page = tab
-      ? { ok: isCommodityPage(tab.url), url: String(tab.url || ''), title: String(tab.title || '') }
-      : null;
+    const tab = await findCompassTab().catch(() => null);
+    if (repaint !== draw) return;
+    state.page = tab ? { ok: isCommodityPage(tab), title: tab.title || '' } : null;
     if (state.step === 0) draw();
   }
 
@@ -168,195 +272,197 @@ export async function render(ctx, feature) {
     await write(KEYS.compassPreset, state.exportPreset);
   }
 
-  function patchExport(patch) {
+  function patchExport(patch, presetId = '') {
     state.exportPreset = CE.normalizePreset({ ...state.exportPreset, ...patch });
+    state.selectedPreset = presetId;
+    state.exportLog = null;
+    state.status = null;
     saveExportPreset();
     draw();
   }
 
-  /** 清单来源：本次读到的 → 上次读到的 → 预设里的名字 */
+  /* ================= 多套命名预设 ================= */
+
+  async function savePresetList() {
+    await write(KEYS.compassPresets, state.presets);
+  }
+
+  function newPresetId() {
+    return `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  }
+
+  /** 把当前勾选清单 + 周期 + 严格模式存成一套命名预设（同名覆盖） */
+  async function saveCurrentAsPreset() {
+    const name = (state.presetName || '').trim();
+    if (!name) {
+      state.status = { text: '先给这套预设起个名字，再点「保存」', tone: 'warn' };
+      draw();
+      return;
+    }
+    const exists = state.presets.find(item => item.name === name);
+    const entry = {
+      id: exists ? exists.id : newPresetId(),
+      name: name.slice(0, 16),
+      columns: state.exportPreset.columns.slice(),
+      period: state.exportPreset.period,
+      strict: state.exportPreset.strict,
+      savedAt: Date.now(),
+    };
+    state.presets = exists
+      ? state.presets.map(item => (item.id === exists.id ? entry : item))
+      : [...state.presets, entry];
+    state.selectedPreset = entry.id;
+    state.presetName = entry.name;
+    await savePresetList();
+    state.status = { text: `已保存预设「${entry.name}」（${entry.columns.length} 列）`, tone: 'ok' };
+    draw();
+  }
+
+  function applyExportPreset(id) {
+    const preset = state.presets.find(item => item.id === id);
+    if (!preset) return;
+    state.presetName = preset.name;
+    patchExport({ columns: preset.columns, period: preset.period, strict: preset.strict }, id);
+  }
+
+  async function removePreset(id) {
+    const preset = state.presets.find(item => item.id === id);
+    if (!preset) return;
+    state.presets = state.presets.filter(item => item.id !== id);
+    state.selectedPreset = '';
+    state.presetName = '';
+    await savePresetList();
+    state.status = { text: `已删除预设「${preset.name}」`, tone: '' };
+    draw();
+  }
+
+  /* ================= 探测器 ================= */
+
+  async function doProbe() {
+    if (state.exportBusy) return;
+    state.exportBusy = 'probe';
+    state.status = { text: '正在从罗盘重新读取可选列…', tone: '' };
+    draw();
+    try {
+      const tab = await connectCompass();
+      const result = await toTab(tab.id, { type: MSG.COMPASS_PROBE }, 60000);
+      state.probe = result;
+      if (!result || !result.ok) throw new Error((result && result.error) || '页面没有返回结果');
+      // 旧版罗盘在「导出明细」弹窗内选列，只有按需重读时才打开它。
+      if (!result.columnsLike && !isCommodityPage(tab)) throw new Error('请打开罗盘商品列表后重新探测');
+      const scan = result.columnsLike ? result : await toTab(tab.id, { type: MSG.COMPASS_SCAN }, 60000);
+      const available = (scan?.items || []).map(item => item.label).filter(label => !CE.isAllLabel(label));
+      if (!scan?.ok || !available.length) throw new Error(scan?.error || '未读到商品明细的可选列');
+      const periods = scan.periods?.length ? scan.periods : result.periods;
+      state.exportPreset = CE.normalizePreset({ ...state.exportPreset, available, periods, checkedAt: Date.now() });
+      await saveExportPreset();
+      state.status = { text: `已从罗盘更新 ${available.length} 个可选列。`, tone: 'ok' };
+    } catch (error) {
+      state.status = { text: `探测失败：${error.message}`, tone: 'error' };
+    }
+    state.exportBusy = '';
+    draw();
+  }
+
+  /** 保留预设中的旧列名，改版后可以在这里取消已经下线的列。 */
   function columnSource() {
-    if (state.scan && state.scan.items.length) {
-      return state.scan.items.map(item => ({ label: item.label, checked: item.checked }));
-    }
-    if (state.exportPreset.available.length) {
-      return state.exportPreset.available.map(label => ({ label, checked: false }));
-    }
-    // 兜底：推荐清单和用户列合并，保证取消一项后它还在列表里
-    const merged = Array.from(new Set([...CE.DEFAULT_COLUMNS, ...state.exportPreset.columns]));
-    return merged.map(label => ({ label, checked: false }));
+    const { available, columns, checkedAt } = state.exportPreset;
+    const pool = checkedAt && available.length ? available : [...new Set([...CE.DEFAULT_AVAILABLE, ...available])];
+    const extra = columns.filter(label => !CE.pickMatch(label, pool));
+    return [...pool, ...extra];
   }
 
-  /** 这一列是不是已经被用户勾上（存的是别名也算） */
-  function isWanted(label) {
-    return CE.pickMatch(label, state.exportPreset.columns) !== null;
-  }
-
-  function isEssential(label) {
-    return CE.ESSENTIAL.some(essential =>
-      essential.names.some(name => CE.normLabel(name) === CE.normLabel(label)
-        || CE.looseOf(name) === CE.looseOf(label)));
-  }
-
-  function toggleColumn(label, on) {
-    const list = state.exportPreset.columns.slice();
-    // 预设里可能存的是别名（点击UV / 商品点击人数），按匹配结果找回它
-    const matched = CE.pickMatch(label, list);
-    const index = matched ? list.indexOf(matched) : -1;
-    if (on && index < 0) list.push(label);
-    if (!on && index >= 0) list.splice(index, 1);
+  function toggleColumn(label, on, pool) {
+    const list = state.exportPreset.columns.filter(name => CE.pickMatch(name, pool) !== label);
+    if (on) list.push(label);
     patchExport({ columns: list });
   }
 
   function pageCard() {
-    const busy = state.exportBusy;
-    let tone = '';
-    let text = '正在看当前标签页…';
-    if (state.page === null) {
-      text = '没找到电商罗盘的标签页。先打开「电商罗盘 › 商品」，再回来点导出。';
-      tone = 'is-warn';
-    } else if (state.page) {
-      if (state.page.ok) {
-        text = '已连上罗盘的商品列表，导出时会在这一页点「导出明细」。';
-        tone = 'is-ok';
-      } else {
-        text = `当前罗盘页不是「商品」板块（${state.page.url.slice(0, 60)}…），请切到商品列表。`;
-        tone = 'is-warn';
-      }
-    }
-
-    return h('div', { class: 'card' }, [
-      h('div', { class: 'row row-between' }, [
-        h('div', { class: 'setting-title', text: '罗盘页面' }),
-        h('button', {
-          class: 'btn btn-sm btn-ghost',
-          disabled: busy ? true : undefined,
-          onclick: () => { state.page = undefined; draw(); },
-        }, [h('span', { html: icon('refresh', 'i-sm') }), '重新检测']),
-      ]),
-      h('div', { class: `status-line ${tone}`.trim(), style: 'margin-top:6px', text }),
+    const page = state.page;
+    const text = page?.ok ? (page.title || '电商罗盘 › 商品')
+      : page === undefined ? '正在查找罗盘商品页…' : '请打开「电商罗盘 › 商品」列表';
+    return h('div', { class: 'row row-between' }, [
+      h('span', { class: 'muted truncate', title: text, text }),
+      h('button', {
+        class: 'btn btn-sm btn-ghost',
+        title: '罗盘改版后，重新读取可选列',
+        disabled: Boolean(state.exportBusy),
+        onclick: () => doProbe(),
+      }, [h('span', { html: icon('refresh', 'i-sm') }), state.exportBusy === 'probe' ? '正在探测…' : '重新探测']),
     ]);
-  }
-
-  async function readColumns() {
-    if (state.exportBusy) return;
-    state.exportBusy = true;
-    state.exportLog = null;
-    state.status = { text: '正在打开罗盘导出弹窗读取列…', tone: '' };
-    draw();
-    try {
-      const tab = await findCompassTab();
-      if (!tab) throw new Error('没找到电商罗盘标签页，先打开「罗盘 › 商品」');
-      await ensureScript(tab.id, { ping: MSG.COMPASS_PING, file: 'compass.js' });
-      const result = await toTab(tab.id, { type: MSG.COMPASS_SCAN }, 60000);
-      if (!result || !result.ok) throw new Error((result && result.error) || '页面没有返回结果');
-      state.scan = { items: result.items, tabCount: result.tabCount || 0, at: Date.now() };
-      // 读完就把清单落到预设里，下次打开面板直接照着这份清单显示
-      state.exportPreset = CE.normalizePreset({
-        ...state.exportPreset,
-        available: result.items.map(item => item.label),
-        checkedAt: Date.now(),
-      });
-      await saveExportPreset();
-      state.status = {
-        text: `读到 ${result.items.length} 个可选列，勾选状态已同步。改完点「按预设导出」即可。`,
-        tone: 'ok',
-      };
-    } catch (error) {
-      state.status = { text: `读取失败：${error.message}`, tone: 'error' };
-    }
-    state.exportBusy = false;
-    draw();
   }
 
   async function doExport() {
     if (state.exportBusy) return;
-    state.exportBusy = true;
+    const { columns, period, strict } = state.exportPreset;
+    state.exportBusy = 'export';
     state.exportLog = null;
-    state.status = { text: '正在按预设勾选列并点导出…', tone: '' };
+    state.status = { text: '正在罗盘应用统计周期、设置列并提交导出…', tone: '' };
     draw();
     try {
-      const tab = await findCompassTab();
-      if (!tab) throw new Error('没找到电商罗盘标签页，先打开「罗盘 › 商品」');
-      await ensureScript(tab.id, { ping: MSG.COMPASS_PING, file: 'compass.js' });
-      const result = await toTab(tab.id, { type: MSG.COMPASS_EXPORT, preset: state.exportPreset }, 150000);
-      state.exportLog = result || { ok: false, error: '页面没有返回结果' };
-      if (result && result.ok) {
-        state.status = {
-          text: `已勾 ${result.columns.on} 列、取消 ${result.columns.off} 列并点了导出。到罗盘「下载中心」取文件，下一步拖进来。`,
-          tone: 'ok',
-        };
+      const tab = await connectCompass();
+      const result = await toTab(tab.id, {
+        type: MSG.COMPASS_EXPORT, preset: { columns, period, strict }, checkPage: !isCommodityPage(tab),
+      }, 150000);
+      state.exportLog = result;
+      if (result?.ok && result.downloaded) {
+        const scope = period || '页面当前周期';
+        const receipt = result.toast?.startsWith('浏览器') ? result.toast : '罗盘已提交导出';
+        state.status = { text: `${receipt}（${scope}）。取回 .xlsx 后拖入下方即可分析。`, tone: 'ok' };
         state.step = 1;
       } else {
-        state.status = { text: `导出没走完：${(result && result.error) || '未知原因'}`, tone: 'error' };
+        state.status = { text: result?.error || '未确认罗盘已提交导出，请查看下载中心。', tone: 'error' };
       }
     } catch (error) {
-      state.exportLog = { ok: false, error: error.message, logs: [] };
       state.status = { text: `导出失败：${error.message}`, tone: 'error' };
+    } finally {
+      state.exportBusy = '';
+      draw();
     }
-    state.exportBusy = false;
-    draw();
   }
 
   function columnList() {
-    const rows = columnSource();
-    const essentialCount = rows.filter(item => isEssential(item.label)).length;
-    const lines = rows.map(item => {
-      const essential = isEssential(item.label);
-      const checked = essential || isWanted(item.label);
-      return h('label', {
-        style: 'display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--c-border);cursor:pointer',
-      }, [
+    const pool = columnSource();
+    const essential = CE.ESSENTIAL.map(item => CE.pickMatch(item.label, pool)).filter(Boolean);
+    const wanted = new Set([...essential, ...state.exportPreset.columns.map(label => CE.pickMatch(label, pool))].filter(Boolean));
+    const lines = pool.map(label => {
+      const required = essential.includes(label);
+      return h('label', { style: 'display:flex;gap:8px;align-items:center;padding:4px 0' }, [
         h('input', {
-          type: 'checkbox',
-          checked: checked ? true : undefined,
-          disabled: essential ? true : undefined,
-          style: 'margin-top:2px',
-          onchange: event => { if (!essential) toggleColumn(item.label, event.target.checked); },
+          type: 'checkbox', checked: wanted.has(label), disabled: required,
+          onchange: event => toggleColumn(label, event.target.checked, pool),
         }),
-        h('span', { style: 'flex:1;min-width:0;font-size:12px;line-height:1.4', text: item.label }),
-        essential ? h('span', { class: 'badge', style: 'font-size:10px', text: '必需' }) : null,
+        h('span', { style: 'flex:1;font-size:12px', text: label }),
+        required ? h('span', { class: 'badge', text: '必需' }) : null,
       ]);
     });
-
-    const note = state.scan
-      ? `这是刚从页面读到的 ${rows.length} 个列${state.scan.tabCount ? `（分 ${state.scan.tabCount} 组）` : ''}。`
-      : state.exportPreset.checkedAt
-        ? `这是上次读到的 ${rows.length} 个列，页面改过的话点「读取页面可选列」重读一次。`
-        : '还没和页面对过列，下面是推荐清单。点「读取页面可选列」会按罗盘实际的列名核对一遍，对不上的还能改。';
-
-    return h('div', { class: 'card', style: 'margin-top:10px' }, [
-      h('div', { class: 'row row-between' }, [
-        h('div', { class: 'setting-title', text: `导出列（${rows.length}）` }),
-        h('div', { class: 'row', style: 'gap:4px' }, [
-          h('button', {
-            class: 'btn btn-sm btn-ghost', text: '全选',
-            onclick: () => patchExport({ columns: columnSource().map(item => item.label) }),
-          }),
-          h('button', {
-            class: 'btn btn-sm btn-ghost', text: '只留必需',
-            // 显式给 6 列，而不是空数组：空会被 normalize 当成"没设置"回退成推荐清单
-            onclick: () => patchExport({ columns: CE.ESSENTIAL.map(item => item.label) }),
-          }),
-          h('button', {
-            class: 'btn btn-sm btn-ghost', text: '恢复推荐',
-            onclick: () => patchExport({ columns: CE.DEFAULT_COLUMNS.slice() }),
-          }),
-        ]),
+    return h('details', {
+      class: 'card', style: 'margin-top:10px', open: state.columnsOpen,
+      ontoggle: event => {
+        if (event.currentTarget.isConnected) state.columnsOpen = event.currentTarget.open;
+      },
+    }, [
+      h('summary', { class: 'setting-title', style: 'cursor:pointer', text: `导出列设置（已选 ${wanted.size} 列）` }),
+      h('div', { class: 'row', style: 'gap:4px;margin:8px 0' }, [
+        h('button', { class: 'btn btn-sm btn-ghost', text: '全选', onclick: () => patchExport({ columns: pool }) }),
+        h('button', { class: 'btn btn-sm btn-ghost', text: '只留必需', onclick: () => patchExport({ columns: CE.ESSENTIAL.map(item => item.label) }) }),
+        h('button', { class: 'btn btn-sm btn-ghost', text: '恢复推荐', onclick: () => patchExport({ columns: CE.DEFAULT_COLUMNS }) }),
       ]),
-      h('div', { class: 'setting-desc', style: 'margin-top:2px', text: note }),
-      h('div', { style: 'margin-top:6px;max-height:240px;overflow:auto' }, lines),
-      h('div', { class: 'setting-desc', style: 'margin-top:6px' }, [
-        h('span', { text: `标「必需」的 ${essentialCount} 列是体检要用的，会自动带上、不可取消。` }),
-      ]),
+      h('div', { style: 'max-height:240px;overflow:auto' }, lines),
     ]);
   }
 
   function exportSettings() {
+    const { period, periods } = state.exportPreset;
+    const options = periods.length
+      ? [CE.PERIODS[0], ...periods.map(value => ({ value, label: value }))]
+      : CE.PERIODS.slice();
+    if (period && !options.some(item => item.value === period)) options.push({ value: period, label: period });
     const select = h('select', {
-      class: 'input',
+      class: 'input', 'aria-label': '统计周期',
       onchange: event => patchExport({ period: event.target.value }),
-    }, CE.PERIODS.map(item => h('option', {
+    }, options.map(item => h('option', {
       value: item.value,
       selected: state.exportPreset.period === item.value ? true : undefined,
       text: item.label,
@@ -373,125 +479,142 @@ export async function render(ctx, feature) {
       h('div', { class: 'form-row', style: 'margin-top:6px' }, [
         h('span', { class: 'form-label', text: '统计周期' }), select,
       ]),
-      h('div', { class: 'setting-desc', text: '弹窗里有这个选项才会切；没有就保持页面当前设置。' }),
       h('label', { style: 'display:flex;gap:8px;align-items:flex-start;margin-top:8px;cursor:pointer' }, [
         strict,
-        h('span', { style: 'font-size:12px;line-height:1.4', text: '清单外的列一律取消（不勾就是只补不减，保留页面上已选的其它列）' }),
+        h('span', { style: 'font-size:12px;line-height:1.4', text: '严格按预设导出（取消清单外的可选列）' }),
       ]),
     ]);
   }
 
   function exportLogCard() {
-    const log = state.exportLog;
-    if (!log) return null;
-    if (!log.ok) {
-      return h('div', { class: 'card', style: 'margin-top:10px' }, [
-        h('div', { class: 'row' }, [
-          h('span', { class: 'badge', text: '没走完' }),
-          h('span', { class: 'muted', style: 'font-size:11px', text: log.error || '未知原因' }),
-        ]),
-        log.logs && log.logs.length ? logDetail(log.logs) : null,
-      ]);
-    }
-    const columns = log.columns || { on: 0, off: 0, total: 0, missing: [] };
-    const lines = [
-      `勾上 ${columns.on} 列，取消 ${columns.off} 列（弹窗里共 ${columns.total} 列）`,
-      log.periodNote || '',
-      log.failed && log.failed.length ? `有 ${log.failed.length} 列没点动：${log.failed.slice(0, 3).join('、')}` : '',
-      log.toast || '没看到导出提示 —— 到罗盘右上角「下载中心」确认一下',
-    ].filter(Boolean);
-
-    return h('div', { class: 'card', style: 'margin-top:10px' }, [
-      h('div', { class: 'row' }, [
-        h('span', { class: 'badge badge-primary', text: '已提交导出' }),
-        h('span', { class: 'muted', style: 'font-size:11px', text: '罗盘生成文件要几秒，稍等再去下载' }),
-      ]),
-      h('div', { style: 'margin-top:6px' }, lines.map(text => h('div', { class: 'setting-desc', text }))),
-      columns.missing && columns.missing.length
-        ? h('div', { class: 'setting-desc', style: 'margin-top:4px', text: `预设里有 ${columns.missing.length} 列页面上没有：${columns.missing.slice(0, 4).join('、')}` })
-        : null,
-      log.logs && log.logs.length ? logDetail(log.logs) : null,
+    const lines = state.exportLog?.logs;
+    if (!lines?.length) return null;
+    return h('details', { style: 'margin-top:8px' }, [
+      h('summary', { class: 'setting-desc', style: 'cursor:pointer', text: '查看本次罗盘操作记录' }),
+      h('div', { class: 'mono muted', style: 'font-size:11px;white-space:pre-wrap', text: lines.join('\n') }),
     ]);
   }
 
-  function logDetail(lines) {
-    return h('details', { style: 'margin-top:8px' }, [
-      h('summary', { class: 'setting-desc', style: 'cursor:pointer', text: `操作记录（${lines.length} 条）` }),
-      h('div', { class: 'mono muted', style: 'font-size:10px;line-height:1.6;margin-top:4px;white-space:pre-wrap' },
-        lines.join('\n')),
+  function presetCard() {
+    const select = h('select', {
+      class: 'input', 'aria-label': '导出预设',
+      onchange: event => {
+        const id = event.target.value;
+        if (id) applyExportPreset(id);
+        else {
+          state.selectedPreset = '';
+          state.presetName = '';
+          draw();
+        }
+      },
+    }, [
+      h('option', {
+        value: '',
+        text: '当前设置',
+      }),
+      ...state.presets.map(item => h('option', {
+        value: item.id,
+        selected: state.selectedPreset === item.id ? true : undefined,
+        text: `${item.name}（${item.columns.length} 列${item.period ? ` · ${item.period}` : ''}）`,
+      })),
+    ]);
+
+    const nameInput = h('input', {
+      class: 'input',
+      type: 'text',
+      maxlength: '16',
+      placeholder: '起个名字，如「日常 12 列」',
+      value: state.presetName || undefined,
+      oninput: event => { state.presetName = event.target.value; },
+    });
+
+    const selected = state.presets.find(item => item.id === state.selectedPreset);
+
+    return h('div', { class: 'card', style: 'margin-top:10px' }, [
+      h('div', { class: 'row row-between' }, [
+        h('div', { class: 'setting-title', text: `预设组合（${state.presets.length}）` }),
+        selected
+          ? h('button', { class: 'btn btn-sm btn-ghost', text: '删除这套', onclick: () => removePreset(selected.id) })
+          : null,
+      ]),
+      h('div', { class: 'form-row', style: 'margin-top:6px' }, [select]),
+      h('div', { class: 'form-row', style: 'margin-top:6px' }, [
+        nameInput,
+        h('button', { class: 'btn btn-sm', text: '保存当前', onclick: () => saveCurrentAsPreset() }),
+      ]),
     ]);
   }
 
   function stepExport() {
-    const busy = state.exportBusy;
+    const busy = Boolean(state.exportBusy);
+    const fileInput = filePicker();
     return h('div', {}, [
       pageCard(),
-      h('div', { class: 'row', style: 'gap:6px;margin-top:10px' }, [
-        h('button', {
-          class: 'btn btn-sm btn-primary',
-          disabled: busy ? true : undefined,
-          onclick: () => doExport(),
-        }, [busy ? '正在操作页面…' : '按预设导出']),
-        h('button', {
-          class: 'btn btn-sm',
-          disabled: busy ? true : undefined,
-          onclick: () => readColumns(),
-        }, ['读取页面可选列']),
+      h('fieldset', { disabled: busy, style: 'border:0;margin:0;padding:0;min-width:0' }, [
+        presetCard(),
+        exportSettings(),
+        columnList(),
       ]),
-      h('div', { class: 'setting-desc', style: 'margin-top:6px', text: '导出会在你打开的罗盘页面上点「导出明细」→ 勾列 → 点确定，全程约 5~10 秒。' }),
-
-      columnList(),
-      exportSettings(),
+      state.status ? statusLine(state.status.text, state.status.tone) : null,
       exportLogCard(),
-
-      h('div', { style: 'margin-top:12px' }, [
-        statusLine(state.status ? state.status.text : '', state.status ? state.status.tone : ''),
-      ]),
-
-      h('div', { class: 'row row-between', style: 'margin-top:12px' }, [
-        h('div', { class: 'muted', style: 'font-size:11px', text: '导出完成后到罗盘「下载中心」取文件' }),
-        h('button', {
-          class: 'btn btn-sm',
-          onclick: () => { state.step = 1; draw(); },
-        }, ['下一步：导入表格']),
-      ]),
+      state.probe ? h('details', { style: 'margin-top:6px' }, [
+        h('summary', { class: 'setting-desc', text: '查看探测结果' }),
+        h('pre', { class: 'mono muted', style: 'white-space:pre-wrap;max-height:180px;overflow:auto',
+          text: JSON.stringify(state.probe, null, 2) }),
+      ]) : null,
+      h('button', {
+        class: 'btn btn-sm btn-ghost', disabled: busy,
+        style: 'align-self:center;margin-top:12px',
+        text: '导入已有的 .xlsx 文件', onclick: () => fileInput.click(),
+      }),
+      fileInput,
+      wizardFoot([h('button', {
+        class: 'btn btn-primary', disabled: busy, onclick: () => doExport(),
+        text: state.exportBusy === 'export' ? '正在导出…' : '按预设导出表格',
+      })]),
     ]);
+  }
+
+  function filePicker() {
+    return h('input', {
+      type: 'file', accept: '.xlsx', style: 'display:none',
+      onclick: event => event.stopPropagation(),
+      onchange: event => loadFile(event.target.files?.[0]),
+    });
   }
 
   /* ================= 第二步：导入 ================= */
 
   async function loadFile(file) {
-    if (!file) return;
+    if (!file || state.exportBusy) return;
     if (!/\.xlsx$/i.test(file.name)) {
       state.status = { text: '只支持 .xlsx。如果是 .xls，先在 Excel 里另存为 .xlsx。', tone: 'error' };
       draw();
       return;
     }
+    state.exportBusy = 'import';
     state.status = { text: `正在读取 ${file.name}…`, tone: '' };
     draw();
     try {
       const workbook = await parseWorkbook(file);
       const picked = pickSheet(workbook);
-      if (!picked || picked.score < 3) throw new Error('没在文件里认出商品明细表头（缺「商品编码」等列）');
-      state.table = picked.rows;
-      state.fileName = file.name;
-      state.loadedAt = Date.now();
-      recompute(state);
-      if (!state.result) throw new Error(state.status ? state.status.text : '这份表解析不出商品');
-      await write(KEYS.diagnoseTable, { fileName: state.fileName, at: state.loadedAt, rows: state.table });
-      state.step = 2;
+      if (!picked?.score) throw new Error('没在文件里认出商品明细表头（缺「商品编码」等列）');
+      const next = { table: picked.rows, preset: state.preset, fileName: file.name, loadedAt: Date.now() };
+      recompute(next);
+      if (!next.result) throw new Error(next.status?.text || '这份表解析不出商品');
+      await write(KEYS.diagnoseTable, { fileName: file.name, at: next.loadedAt, rows: picked.rows });
+      Object.assign(state, next, { step: 2 });
     } catch (error) {
       state.status = { text: `读取失败：${error.message}`, tone: 'error' };
     }
+    state.exportBusy = '';
     draw();
   }
 
   function stepImport() {
-    const fileInput = h('input', {
-      type: 'file', accept: '.xlsx', style: 'display:none',
-      onchange: event => loadFile(event.target.files && event.target.files[0]),
-    });
+    const fileInput = filePicker();
     const pick = () => {
+      if (state.exportBusy) return;
       try { fileInput.value = ''; } catch { /* 忽略 */ }
       fileInput.click();
     };
@@ -516,7 +639,7 @@ export async function render(ctx, feature) {
     }, [
       h('span', { class: 'dropzone-icon', html: icon('upload', 'i-lg') }),
       h('div', { class: 'dropzone-title', text: '拖入电商罗盘 › 商品 的导出明细（.xlsx）' }),
-      h('div', { class: 'dropzone-hint', text: '文件只在本机读取，不上传。用第一步导出的那份就行，列已经按预设配好。' }),
+      h('div', { class: 'dropzone-hint', text: '也可以点此选择文件，导入后开始分析商品链接。' }),
       fileInput,
     ]);
 
@@ -524,7 +647,7 @@ export async function render(ctx, feature) {
       ? h('div', { class: 'card', style: 'margin-top:12px' }, [
         h('div', { class: 'row row-between' }, [
           h('div', {}, [
-            h('div', { class: 'list-item-title', text: state.fileName || '已导入的表格' }),
+            h('div', { class: 'list-item-title', text: `上次导入 · ${state.fileName}` }),
             h('div', { class: 'list-item-sub', text: `${state.result.summary.total} 条商品 · 读取于 ${new Date(state.loadedAt).toLocaleString('zh-CN')}` }),
           ]),
           h('button', { class: 'btn btn-sm', onclick: () => { state.step = 2; draw(); } }, ['看结果']),
@@ -533,17 +656,15 @@ export async function render(ctx, feature) {
       : null;
 
     return h('div', {}, [
+      state.status ? statusLine(state.status.text, state.status.tone) : null,
       zone,
       loaded,
       h('div', { style: 'margin-top:16px' }, [
         sectionTitle('筛选预设', '这几项会一直记住，拖进来就按这套筛'),
         presetEditor(),
       ]),
-      h('div', { style: 'margin-top:12px' }, [
-        statusLine(state.status ? state.status.text : '', state.status ? state.status.tone : ''),
-      ]),
       h('div', { class: 'row row-between', style: 'margin-top:12px' }, [
-        h('button', { class: 'btn btn-sm btn-ghost', onclick: () => { state.step = 0; draw(); } }, ['返回：罗盘导出']),
+        h('button', { class: 'btn btn-sm btn-ghost', disabled: Boolean(state.exportBusy), onclick: () => { state.step = 0; draw(); } }, ['返回：罗盘导出']),
         state.result ? h('button', { class: 'btn btn-sm', onclick: () => { state.step = 2; draw(); } }, ['下一步：看结果']) : null,
       ]),
     ]);
@@ -558,10 +679,8 @@ export async function render(ctx, feature) {
   function applyPreset(patch) {
     state.preset = D.normalizePreset({ ...state.preset, ...patch });
     savePreset();
-    if (state.table) {
-      recompute(state);
-      draw();
-    }
+    if (state.table) recompute(state);
+    draw();
   }
 
   function presetEditor() {
@@ -570,11 +689,14 @@ export async function render(ctx, feature) {
       title: '只处理上架满这么多天的链接；0 = 不限',
       onchange: event => applyPreset({ minAgeDays: event.target.value }),
     });
-    const low = h('input', {
-      class: 'input', type: 'number', min: '1', step: '1', value: String(state.preset.lowExposure),
-      title: '30 天曝光低于这个数，视为没被推过',
-      onchange: event => applyPreset({ lowExposure: event.target.value }),
-    });
+    const thresholdField = (key, label, unit) => h('label', { class: 'form-row' }, [
+      h('span', { class: 'form-label', text: label }),
+      h('input', {
+        class: 'input', type: 'number', min: '0', step: '1', 'aria-label': label,
+        value: String(state.preset[key]), onchange: event => applyPreset({ [key]: event.target.value }),
+      }),
+      h('span', { class: 'muted', text: unit }),
+    ]);
     const words = h('input', {
       class: 'input', type: 'text', value: state.preset.excludeWords.join('，'),
       placeholder: '逗号分隔，名称含这些词就不看',
@@ -592,72 +714,128 @@ export async function render(ctx, feature) {
     });
 
     return h('div', {}, [
+      thresholdField('minClicks', '点击人数标准', '人'),
+      thresholdField('minOrders', '成交订单标准', '单'),
       h('div', { class: 'form-row' }, [h('span', { class: 'form-label', text: '上架 ≥ 天' }), days,
         h('span', { class: 'muted', style: 'font-size:11px', text: '0=不限' })]),
-      h('div', { class: 'form-row' }, [h('span', { class: 'form-label', text: '曝光低线' }), low,
-        h('span', { class: 'muted', style: 'font-size:11px', text: '低于它算没被推过' })]),
       h('div', { class: 'form-row' }, [h('span', { class: 'form-label', text: '排除词' }), words]),
       h('div', { class: 'form-row' }, [h('span', { class: 'form-label', text: '导出列' }), template]),
       h('div', { class: 'form-row' }, [h('span', { class: 'form-label', text: '文件名' }), prefix]),
-      h('div', { class: 'setting-desc', style: 'margin-top:6px', text: '预设会自动保存，下次拖入表格直接按这套筛。' }),
+      h('div', { class: 'setting-desc', style: 'margin-top:6px', text: '等于标准算达标。修改后自动保存。' }),
     ]);
   }
 
   /* ================= 第三步：结果 ================= */
 
-  function group(title, tag, records, tone) {
-    if (!records.length) return null;
-    return h('div', { class: 'card', style: 'margin-top:10px' }, [
-      h('div', { class: 'row row-between' }, [
-        h('div', { class: 'row' }, [
-          h('span', { class: `badge ${tone}`.trim(), text: tag }),
-          h('span', { class: 'muted', style: 'font-size:11px', text: `${records.length} 条` }),
-        ]),
-      ]),
-      h('div', {}, records.map(item => rowOf(item))),
+  const selectionUpdates = [];
+  let resultStatus;
+
+  function updateSelection() {
+    for (const update of selectionUpdates) update();
+  }
+
+  async function lookupProduct(id) {
+    const request = ++state.searchRequest;
+    try {
+      const tab = await connectCompass();
+      if (request !== state.searchRequest) return;
+      const result = await toTab(tab.id, { type: MSG.COMPASS_SEARCH_PRODUCT, id }, 5000);
+      if (request !== state.searchRequest) return;
+      if (!result?.ok) throw new Error(result?.error || '商品 ID 未写入罗盘搜索框');
+      if (tab.active === false) await chrome.tabs.update(tab.id, { active: true });
+      state.status = { text: `已在罗盘商品列表搜索 ${id}`, tone: 'ok' };
+    } catch (error) {
+      if (request !== state.searchRequest) return;
+      state.status = { text: error.message, tone: 'error' };
+    }
+    if (repaint === draw) setStatus(resultStatus, state.status.text, state.status.tone);
+    else if (state.step === 2) draw();
+  }
+
+  function group(key, label, records) {
+    const ids = [...new Set(records.map(item => item.id))];
+    const boxes = [];
+    const list = h('div', { id: `diagnose-${key}` });
+    const count = h('span', { class: 'setting-desc' });
+    const fold = h('button', {
+      class: 'diagnose-group-toggle', type: 'button', 'aria-controls': list.id, 'aria-label': label,
+      onclick: () => {
+        if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key);
+        else state.collapsedGroups.add(key);
+        showRows();
+      },
+    }, [h('span', { class: 'setting-title', text: label }), count]);
+    const toggleAll = h('button', {
+      class: 'btn btn-sm btn-ghost', type: 'button', disabled: !ids.length,
+      onclick: () => {
+        const all = ids.every(id => state.checked.has(id));
+        for (const id of ids) {
+          if (all) state.checked.delete(id);
+          else state.checked.add(id);
+        }
+        updateSelection();
+      },
+    });
+
+    function showRows() {
+      const expanded = !state.collapsedGroups.has(key);
+      fold.setAttribute('aria-expanded', String(expanded));
+      list.hidden = !expanded;
+      if (expanded && !list.firstChild) {
+        for (const item of records) list.append(rowOf(item, boxes));
+      }
+    }
+
+    selectionUpdates.push(() => {
+      const n = ids.filter(id => state.checked.has(id)).length;
+      count.textContent = n ? `${ids.length} 条 · 已选 ${n}` : `${ids.length} 条`;
+      toggleAll.textContent = n && n === ids.length ? '取消全选' : '全选';
+      toggleAll.setAttribute('aria-label', toggleAll.textContent + label);
+      for (const { id, box } of boxes) box.checked = state.checked.has(id);
+    });
+    showRows();
+    return h('section', { class: 'card diagnose-group', 'aria-label': label }, [
+      h('div', { class: 'row row-between' }, [fold, toggleAll]), list,
     ]);
   }
 
-  function rowOf(item) {
+  function rowOf(item, boxes) {
     const box = h('input', {
-      type: 'checkbox',
-      checked: state.checked.has(item.id) ? true : undefined,
-      style: 'margin-top:2px',
+      type: 'checkbox', 'aria-label': `勾选 ${item.id}`, checked: state.checked.has(item.id),
       onchange: event => {
         if (event.target.checked) state.checked.add(item.id);
         else state.checked.delete(item.id);
-        updateFoot();
+        updateSelection();
       },
     });
+    boxes.push({ id: item.id, box });
     const data = [
-      `曝光 ${Math.round(item.exposure)}`,
-      `点击 ${Math.round(item.clicks)}`,
-      `订单 ${Math.round(item.orders)}`,
-      item.amount ? `¥${item.amount.toFixed(0)}` : '¥0',
-      item.age === null ? '上架未知' : `${item.age} 天前上架`,
-    ].join(' · ');
-
-    return h('div', { style: 'display:flex;gap:8px;padding:8px 0;border-top:1px solid var(--c-border)' }, [
+      `点击 ${item.clicks} 人`, `成交 ${item.orders} 单`,
+      (state.missing || []).includes('exposure') ? '' : `曝光 ${item.exposure} 人`,
+      (state.missing || []).includes('amount') ? '' : `¥${item.amount.toFixed(2)}`,
+      item.age === null ? '上架时间未知' : `上架 ${item.age} 天`,
+    ].filter(Boolean).join(' · ');
+    const missing = state.result?.reconcile?.deletedIds?.has(item.id);
+    const badges = [
+      item.from === 'roster' ? h('span', { class: 'badge badge-primary', text: '名单补入' }) : null,
+      missing ? h('span', { class: 'badge badge-warn', text: '名单里没有' }) : null,
+    ].filter(Boolean);
+    return h('div', { class: 'diagnose-row' }, [
       box,
-      h('div', { style: 'flex:1;min-width:0' }, [
-        h('div', { class: 'list-item-title', style: 'font-size:12px;line-height:1.4', text: item.name || '（无名称）' }),
+      h('div', { class: 'grow' }, [
+        h('div', { class: 'list-item-title', text: item.name || '（无名称）' }),
+        h('button', {
+          class: 'diagnose-id mono', type: 'button', text: item.id,
+          title: '在罗盘商品列表搜索此 ID', onclick: () => lookupProduct(item.id),
+        }),
         h('div', { class: 'list-item-sub', text: data }),
-        h('div', { class: 'setting-desc', style: 'margin-top:2px;font-size:11px', text: item.tag + '：' + item.watch }),
-        h('div', { class: 'mono muted', style: 'font-size:10px;margin-top:2px' }, [item.id]),
+        badges.length ? h('div', { class: 'row', style: 'gap:4px;margin-top:4px;flex-wrap:wrap' }, badges) : null,
       ]),
+      missing ? h('button', {
+        class: 'btn btn-sm btn-ghost', text: '剔除', title: '商品管理里已经没有这条链接',
+        onclick: () => dropOne(item.id),
+      }) : null,
     ]);
-  }
-
-  /** 各标签的条数：一眼看出「待判断」里哪一类最多，不用一行行数 */
-  function tagLine(records) {
-    const order = ['30天零曝光', '曝光极低·零成交', '有量零成交', '低效出单', '缺量零成交', '小曝光能出单'];
-    const counts = new Map();
-    for (const item of records) counts.set(item.tag, (counts.get(item.tag) || 0) + 1);
-    const pills = order
-      .filter(tag => counts.has(tag))
-      .map(tag => h('span', { class: 'badge', style: 'font-size:10px', text: `${tag} ${counts.get(tag)}` }));
-    if (pills.length < 2) return null;
-    return h('div', { class: 'row', style: 'flex-wrap:wrap;gap:4px;margin-top:8px' }, pills);
   }
 
   function selectedRecords() {
@@ -665,11 +843,6 @@ export async function render(ctx, feature) {
     return state.result.records.filter(item => state.checked.has(item.id));
   }
 
-  const footCount = h('span', { class: 'muted', style: 'font-size:11px' });
-
-  function updateFoot() {
-    footCount.textContent = `已选 ${state.checked.size} 条`;
-  }
 
   async function exportCsv() {
     const rows = selectedRecords();
@@ -679,7 +852,10 @@ export async function render(ctx, feature) {
       return;
     }
     const matrix = D.toMatrix(rows, state.preset.template);
-    const name = D.suggestFileName(state.preset, { total: state.result.summary.total, picked: rows.length }, new Date());
+    // 核过名单就用名单条数当「在售数」，比报表条数更接近实际
+    const total = state.roster.applied && state.roster.rows.length
+      ? state.roster.rows.length : state.result.summary.total;
+    const name = D.suggestFileName(state.preset, { total, picked: rows.length }, new Date());
     downloadText(name, D.toCsv(matrix));
     state.status = { text: `已导出 ${rows.length} 条：${name}`, tone: 'ok' };
     draw();
@@ -707,18 +883,291 @@ export async function render(ctx, feature) {
     }
     // 旧链上新恢复时，只要上一轮的 run 里还有结果就停在第 3 步，
     // 交接过去的 ID 会「看不见」——所以先清掉上一轮快照（历史记录仍在任务中心）。
-    const previous = await read(KEYS.similarRun, null);
-    if (previous && previous.running) {
-      state.status = { text: '旧链上新还有一批在跑，先把它停下再交接', tone: 'warn' };
+    try {
+      const previous = await read(KEYS.similarRun, null);
+      if (previous?.running) {
+        state.status = { text: '旧链上新还有一批在跑，结束后再导入', tone: 'warn' };
+        draw();
+        return;
+      }
+      await writeMany({
+        [KEYS.similarIds]: D.idsForHandoff(rows),
+        [KEYS.similarRun]: null,
+        [KEYS.similarProgress]: null,
+      });
+    } catch (error) {
+      state.status = { text: `导入旧链上新失败：${error.message}`, tone: 'error' };
       draw();
       return;
     }
-    await write(KEYS.similarIds, rows.map(item => item.id));
-    await write(KEYS.similarRun, null);
-    await write(KEYS.similarProgress, null);
     // 旧链上新把状态缓存在模块里，不重置会读到上一次进去时的数据
     resetSimilarPublish();
     ctx.navigate(`#/feature/${encodeURIComponent(HOMEPAGE)}`);
+  }
+
+  /* ================= 商品管理名单 ================= */
+
+  async function saveRoster() {
+    await write(KEYS.diagnoseRoster, {
+      rows: state.roster.rows,
+      total: state.roster.total,
+      page: state.roster.page,
+      at: state.roster.at,
+      applied: state.roster.applied,
+      hasNext: state.roster.hasNext,
+      excluded: [...state.excluded],
+    });
+  }
+
+  /** 合并一页抓到的行：同一个 ID 只留一条，名称/上架时间缺了就用后来的补 */
+  function mergeRosterRows(rows) {
+    const map = new Map(state.roster.rows.map(item => [item.id, item]));
+    let added = 0;
+    for (const row of rows || []) {
+      const id = String(row && row.id || '').trim();
+      if (!/^\d{6,}$/.test(id)) continue;
+      const current = map.get(id);
+      if (!current) {
+        map.set(id, {
+          id,
+          name: String(row.name || '').trim(),
+          listedAt: String(row.listedAt || '').trim(),
+        });
+        added += 1;
+      } else {
+        if (!current.name && row.name) current.name = String(row.name).trim();
+        if (!current.listedAt && row.listedAt) current.listedAt = String(row.listedAt).trim();
+      }
+    }
+    state.roster.rows = [...map.values()];
+    return added;
+  }
+
+  /**
+   * 抓名单。mode='page' 只抓当前页，mode='all' 一直翻到最后一页。
+   * 翻页由这里驱动而不是页面里跑循环：每页都能刷新进度，用户中途也能停。
+   */
+  async function scrapeRoster(mode) {
+    if (state.rosterBusy || state.exportBusy) return;
+    state.rosterBusy = mode;
+    state.rosterLog = [];
+    state.status = { text: mode === 'all' ? '正在抓商品管理名单（自动翻页）…' : '正在抓商品管理当前页…', tone: '' };
+    draw();
+    const logs = [];
+    let reachedEnd = true;
+    try {
+      const tab = await connectRoster();
+      let payload = await toTab(tab.id, { type: MSG.ROSTER_SCRAPE }, 30000);
+      for (let round = 0; round < 30; round += 1) {
+        if (!payload || !payload.ok) throw new Error((payload && payload.error) || '页面没有返回名单');
+        const added = mergeRosterRows(payload.rows);
+        if (payload.total) state.roster.total = payload.total;
+        state.roster.page = payload.page || round + 1;
+        state.roster.hasNext = Boolean(payload.hasNext);
+        logs.push(`第 ${state.roster.page} 页：读到 ${payload.rows.length} 条，新增 ${added} 条，累计 ${state.roster.rows.length} 条`);
+        if (mode !== 'all' || !payload.hasNext) break;
+        payload = await toTab(tab.id, { type: MSG.ROSTER_NEXT }, 45000);
+        if (!payload || !payload.ok) {
+          reachedEnd = false;
+          logs.push(payload?.error || '翻页失败，已停在当前页');
+          break;
+        }
+      }
+      state.roster.at = Date.now();
+      state.roster.applied = false;
+      recompute(state);
+      await saveRoster();
+      const total = state.roster.total;
+      if (total && state.roster.rows.length < total) {
+        const tail = reachedEnd ? `还差 ${total - state.roster.rows.length} 条，继续抓剩下的页` : '自动翻页停了，可再点一次继续';
+        state.status = { text: `已抓 ${state.roster.rows.length} 条 / 页面共 ${total} 条。${tail}。`, tone: 'warn' };
+      } else {
+        state.status = { text: `已抓 ${state.roster.rows.length} 条${total ? ` / 页面共 ${total} 条` : ''}，点「完成核对」开始比对。`, tone: 'ok' };
+      }
+    } catch (error) {
+      state.status = { text: `抓取失败：${error.message}`, tone: 'error' };
+    } finally {
+      state.rosterBusy = '';
+      state.rosterLog = logs;
+      draw();
+    }
+  }
+
+  function incompleteRoster() {
+    // 读到「共 N 条」就按条数比；读不到就退一步：还在第 1 页、后面还有页，也算没抓完
+    if (state.roster.total) return state.roster.rows.length < state.roster.total;
+    return Boolean(state.roster.hasNext);
+  }
+
+  async function finishRoster() {
+    if (!state.roster.rows.length) {
+      state.status = { text: '还没抓到名单，先点「抓当前页」或「自动翻到底」', tone: 'warn' };
+      draw();
+      return;
+    }
+    // 只抓了一部分就核对，会把没抓到的商品全算成「已删除」——必须拦住
+    if (incompleteRoster()) {
+      state.status = {
+        text: state.roster.total
+          ? `页面共 ${state.roster.total} 条，只抓到 ${state.roster.rows.length} 条。先把剩下的页抓完（建议每页设为 100 条），再核对。`
+          : '还没翻到最后一页，先把剩下的页抓完再核对，否则没抓到的商品会被当成已删除。',
+        tone: 'warn',
+      };
+      draw();
+      return;
+    }
+    state.roster.applied = true;
+    state.roster.at = Date.now();
+    recompute(state);
+    await saveRoster();
+    const rec = state.result && state.result.reconcile;
+    state.status = rec
+      ? { text: `核对完成：名单 ${rec.rosterCount} 条，罗盘报表里对上 ${rec.summary.matched} 条`, tone: 'ok' }
+      : { text: '核对完成', tone: 'ok' };
+    draw();
+  }
+
+  async function clearRoster() {
+    state.roster = { rows: [], total: 0, page: 0, at: 0, applied: false, hasNext: false };
+    state.excluded.clear();
+    await saveRoster();
+    recompute(state);
+    state.status = { text: '已清空商品管理名单，结果回到只按报表分类', tone: '' };
+    draw();
+  }
+
+  async function removeDeleted() {
+    const rec = state.result && state.result.reconcile;
+    if (!rec || !rec.deleted.length) return;
+    const count = rec.deleted.length;
+    for (const item of rec.deleted) state.excluded.add(item.id);
+    recompute(state);
+    await saveRoster();
+    state.status = { text: `已剔除 ${count} 条在商品管理里找不到的链接`, tone: 'ok' };
+    draw();
+  }
+
+  async function dropOne(id) {
+    state.excluded.add(id);
+    recompute(state);
+    await saveRoster();
+    draw();
+  }
+
+  function rosterCard() {
+    const busy = Boolean(state.rosterBusy);
+    const roster = state.roster;
+    const rec = state.result && state.result.reconcile;
+    const done = Boolean(roster.applied && rec);
+    const progress = roster.rows.length
+      ? `已抓 ${roster.rows.length} 条${roster.total ? ` / 页面共 ${roster.total} 条` : ''}${roster.page ? `（第 ${roster.page} 页）` : ''}`
+      : '还没抓名单';
+    const finishButton = h('button', {
+      class: 'btn btn-sm' + (done ? ' btn-ghost' : ''), text: done ? '重新核对' : '完成核对',
+      disabled: busy || !roster.rows.length || incompleteRoster(),
+      onclick: () => finishRoster(),
+    });
+
+    return h('section', { class: 'card diagnose-group', 'aria-label': '核对商品管理' }, [
+      h('div', { class: 'setting-title', text: '核对商品管理' }),
+      h('div', { class: 'setting-desc', style: 'margin-top:2px', text:
+        '抓「抖店 › 商品管理」的商品 ID 与报表对一遍：名单里有、报表里没数据的补成「无数据链接」；'
+        + '报表里有、名单里已经没有的标出来，可以一键剔除。' }),
+      h('div', { class: 'setting-desc', style: 'margin-top:4px', text:
+        '建议先把商品管理筛到「售卖中」再抓，这样「名单里没有」才等于已删除/已下架。' }),
+      h('div', { class: 'row row-between', style: 'margin-top:8px' }, [
+        h('span', { class: 'mono muted', style: 'font-size:11px', text: progress }),
+        h('span', { class: 'setting-desc', text: roster.at ? new Date(roster.at).toLocaleString('zh-CN') : '' }),
+      ]),
+      h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:6px' }, [
+        h('button', {
+          class: 'btn btn-sm', text: state.rosterBusy === 'page' ? '正在抓…' : '抓当前页',
+          disabled: busy, onclick: () => scrapeRoster('page'),
+        }),
+        h('button', {
+          class: 'btn btn-sm', text: state.rosterBusy === 'all' ? '正在翻页…' : '自动翻到底',
+          disabled: busy, onclick: () => scrapeRoster('all'),
+        }),
+        finishButton,
+        h('button', {
+          class: 'btn btn-sm btn-ghost', text: '清空名单',
+          disabled: busy || (!roster.rows.length && !state.excluded.size),
+          onclick: () => clearRoster(),
+        }),
+      ]),
+      incompleteRoster()
+        ? h('div', { class: 'setting-desc', style: 'margin-top:6px;color:var(--c-warn)', text: roster.total
+          ? `还差 ${roster.total - roster.rows.length} 条没抓：回到第 1 页（每页条数调成 100），再点「自动翻到底」，抓全了才能核对。`
+          : '还没翻到最后一页：先把剩下的页抓完，抓全了才能核对。' })
+        : null,
+      done ? reconcileBlock(rec) : null,
+      state.rosterLog.length ? h('details', { style: 'margin-top:8px' }, [
+        h('summary', { class: 'setting-desc', style: 'cursor:pointer', text: '查看抓取记录' }),
+        h('div', { class: 'mono muted', style: 'font-size:11px;white-space:pre-wrap', text: state.rosterLog.join('\n') }),
+      ]) : null,
+    ]);
+  }
+
+  function reconcileBlock(rec) {
+    const lines = [
+      `名单 ${rec.rosterCount} 条，罗盘报表里对上 ${rec.summary.matched} 条。`,
+    ];
+    if (rec.summary.deleted) {
+      const gone = rec.removed ? rec.removed.length : 0;
+      lines.push(`已删除 ${rec.summary.deleted} 条：罗盘还有数据，商品管理里已经找不到`
+        + `${gone ? `（已剔除 ${gone} 条，还剩 ${rec.deleted.length} 条）` : ''}。`);
+    }
+    if (rec.summary.noData) lines.push(`无数据 ${rec.summary.noData} 条：名单里有、报表里完全没有，已补进「无数据链接」。`);
+    if (rec.summary.tooNew) lines.push(`上架未满 ${state.preset.minAgeDays} 天 ${rec.summary.tooNew} 条：本来就被上架条件筛掉，不算异常。`);
+    if (rec.summary.unknown) lines.push(`上架时间没读到 ${rec.summary.unknown} 条：分不清是不是被筛掉，留在这里人工确认。`);
+    if (rec.summary.skippedWord) lines.push(`按排除词跳过 ${rec.summary.skippedWord} 条。`);
+
+    const removeButton = rec.deleted.length
+      ? h('button', {
+        class: 'btn btn-sm', text: `一键剔除 ${rec.deleted.length} 条`,
+        onclick: () => removeDeleted(),
+      })
+      : null;
+
+    const deletedList = rec.deleted.length
+      ? h('details', { style: 'margin-top:6px' }, [
+        h('summary', { class: 'setting-desc', style: 'cursor:pointer', text: `名单里没有的链接（${rec.deleted.length}）` }),
+        h('div', {}, rec.deleted.map(item => h('div', { class: 'diagnose-row', style: 'padding:4px 0' }, [
+          h('div', { class: 'grow' }, [
+            h('div', { class: 'list-item-title', style: 'font-size:12px', text: item.name || '（无名称）' }),
+            h('div', { class: 'mono muted', style: 'font-size:11px', text: item.id }),
+          ]),
+          h('button', { class: 'btn btn-sm btn-ghost', text: '剔除', onclick: () => dropOne(item.id) }),
+        ]))),
+      ])
+      : null;
+
+    const absentItems = rec.absent.filter(item => item.reason !== 'noData');
+    const absentList = absentItems.length
+      ? h('details', { style: 'margin-top:6px' }, [
+        h('summary', { class: 'setting-desc', style: 'cursor:pointer', text: `名单里有、报表里没有的其余链接（${absentItems.length}）` }),
+        h('div', {}, absentItems.map(item => h('div', { class: 'diagnose-row', style: 'padding:4px 0' }, [
+          h('div', { class: 'grow' }, [
+            h('div', { class: 'list-item-title', style: 'font-size:12px', text: item.name || '（无名称）' }),
+            h('div', { class: 'mono muted', style: 'font-size:11px', text: `${item.id} · ${item.listedAt || '上架时间未读到'}` }),
+          ]),
+          h('span', {
+            class: 'badge' + (item.reason === 'tooNew' ? '' : ' badge-warn'),
+            text: item.reason === 'tooNew' ? '上架未满' : '时间未知',
+          }),
+        ]))),
+      ])
+      : null;
+
+    return h('div', { style: 'margin-top:8px;padding-top:8px;border-top:1px solid var(--c-border)' }, [
+      ...lines.map(text => h('div', { class: 'setting-desc', style: 'margin-top:2px', text })),
+      rec.deleted.length ? h('div', { class: 'row row-between', style: 'margin-top:6px' }, [
+        h('span', { class: 'setting-desc', text: '这些链接在商品管理里找不到，留着也没法再上新。' }),
+        removeButton,
+      ]) : null,
+      deletedList,
+      absentList,
+    ]);
   }
 
   function stepResult() {
@@ -730,100 +1179,44 @@ export async function render(ctx, feature) {
         ]),
       ]);
     }
-    const { records, summary, thresholds } = state.result;
-    const deal = records.filter(item => item.verdict === '确定处理');
-    const judge = records.filter(item => item.verdict === '待判断');
-    const normal = records.filter(item => item.verdict === '正常');
-
-    updateFoot();
-
-    const skipped = summary.skippedAge + summary.skippedWord;
+    const { groups, summary } = state.result;
+    selectionUpdates.length = 0;
+    const groupCards = Object.entries(D.GROUP_LABELS).map(([key, label]) => group(key, label, groups[key]));
+    const count = h('span', { class: 'setting-title', 'aria-live': 'polite' });
+    const handoffButton = h('button', { class: 'btn btn-sm btn-primary', text: '导入旧链上新', onclick: handoff });
+    const csvButton = h('button', { class: 'btn btn-sm', text: '导出 CSV', onclick: exportCsv });
+    const copyButton = h('button', { class: 'btn btn-sm', text: '复制', onclick: copyRows });
+    const clearButton = h('button', {
+      class: 'btn btn-sm btn-ghost', text: '清空勾选',
+      onclick: () => { state.checked.clear(); updateSelection(); },
+    });
+    selectionUpdates.push(() => {
+      count.textContent = `已选 ${state.checked.size} 条`;
+      for (const button of [handoffButton, csvButton, copyButton, clearButton]) button.disabled = !state.checked.size;
+    });
+    updateSelection();
+    resultStatus = statusLine(state.status?.text || '', state.status?.tone || '');
+    resultStatus.setAttribute('aria-live', 'polite');
     const notes = [];
-    if (skipped) {
-      notes.push(`按预设跳过了 ${summary.skippedAge} 条未满 ${state.preset.minAgeDays} 天的、${summary.skippedWord} 条命中排除词的。`);
-    }
-    if (summary.deal > 0) {
-      notes.push(summary.dealExposureShare >= 0.05
-        ? `「确定处理」这 ${summary.deal} 条占掉全店 ${(summary.dealExposureShare * 100).toFixed(1)}% 的曝光，却没有成交。`
-        : `「确定处理」这 ${summary.deal} 条加起来只有 ${Math.round(summary.dealExposure)} 次曝光（占全店 ${(summary.dealExposureShare * 100).toFixed(2)}%），等于没上架。`);
-    }
-    if (summary.skippedNoDate) {
-      notes.push(`${summary.skippedNoDate} 条读不出上架时间，未参与上架过滤。`);
-    }
-    if (state.missing && state.missing.length) {
-      notes.push(`表里缺这些列，已自动降级计算：${state.missing.join('、')}。回第一步可以补上。`);
-    }
+    if (summary.skippedAge) notes.push(`跳过 ${summary.skippedAge} 条上架不足 ${state.preset.minAgeDays} 天的商品`);
+    if (summary.skippedWord) notes.push(`按排除词跳过 ${summary.skippedWord} 条`);
+    if (summary.skippedNoDate) notes.push(`${summary.skippedNoDate} 条缺少上架日期，已保留`);
 
     return h('div', {}, [
-      h('div', { class: 'stat-row' }, [
-        h('div', { class: 'stat' }, [
-          h('div', { class: 'stat-value', text: String(summary.deal) }),
-          h('div', { class: 'stat-label', text: '确定处理' }),
-        ]),
-        h('div', { class: 'stat' }, [
-          h('div', { class: 'stat-value', text: String(summary.judge) }),
-          h('div', { class: 'stat-label', text: '待你判断' }),
-        ]),
-        h('div', { class: 'stat' }, [
-          h('div', { class: 'stat-value', text: String(summary.normal) }),
-          h('div', { class: 'stat-label', text: '正常' }),
-        ]),
-        h('div', { class: 'stat' }, [
-          h('div', { class: 'stat-value', text: String(summary.total) }),
-          h('div', { class: 'stat-label', text: '在售' }),
-        ]),
-      ]),
-
-      tagLine(records),
-
-      notes.length
-        ? h('div', { class: 'notice', style: 'margin-top:10px' }, [
-          h('span', { html: icon('info') }),
-          h('div', {}, notes.map(text => h('div', { text }))),
-        ])
-        : null,
-
-      h('div', { class: 'row row-between', style: 'margin-top:12px' }, [
-        h('div', { class: 'row', style: 'gap:6px' }, [
-          h('button', {
-            class: 'btn btn-sm btn-ghost', text: '全选确定处理',
-            onclick: () => { state.checked = new Set(D.idsForHandoff(records)); draw(); },
-          }),
-          h('button', {
-            class: 'btn btn-sm btn-ghost', text: '清空',
-            onclick: () => { state.checked = new Set(); draw(); },
-          }),
-          h('button', {
-            class: 'btn btn-sm btn-ghost',
-            text: state.showNormal ? '隐藏正常' : `显示正常 ${normal.length}`,
-            onclick: () => { state.showNormal = !state.showNormal; draw(); },
-          }),
-        ]),
-        h('span', { class: 'muted', style: 'font-size:11px', text: `曝光中位 ${Math.round(thresholds.medExposure)}` }),
-      ]),
-
-      group('确定处理', '确定处理', deal, 'badge-primary'),
-      group('待判断', '待判断', judge, ''),
-      state.showNormal ? group('正常', '正常', normal, '') : null,
-
-      h('div', { class: 'card', style: 'margin-top:12px' }, [
-        h('div', { class: 'setting-title', text: '导出与交接' }),
-        h('div', { class: 'setting-desc', style: 'margin-top:4px', text: '文件名固定成「日期_前缀_在售数_待处理数」，方便你回头找。' }),
-        h('div', { class: 'row', style: 'gap:6px;margin-top:10px' }, [
-          h('button', { class: 'btn btn-sm btn-primary', onclick: () => exportCsv() }, ['导出 CSV']),
-          h('button', { class: 'btn btn-sm', onclick: () => copyRows() }, ['复制']),
-          h('button', { class: 'btn btn-sm', onclick: () => handoff() }, ['加入旧链上新']),
-        ]),
-        h('div', { style: 'margin-top:6px' }, [footCount]),
+      sectionTitle(`商品分类（${summary.total} 条）`,
+        `按成交漏斗分四类：无数据 → 无流量 → 无成交 → 正常。成交 ≥ ${state.preset.minOrders} 单为达标；点击门槛 ${state.preset.minClicks} 人。点击商品 ID 可在罗盘核实。`),
+      notes.length ? h('div', { class: 'setting-desc', text: notes.join('。') }) : null,
+      resultStatus,
+      rosterCard(),
+      ...groupCards,
+      h('div', { class: 'card diagnose-group' }, [
+        h('div', { class: 'row row-between' }, [count, clearButton]),
+        h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px;margin-top:8px' }, [handoffButton, csvButton, copyButton]),
       ]),
 
       h('div', { style: 'margin-top:14px' }, [
         sectionTitle('筛选预设', '改完立刻重算'),
         presetEditor(),
-      ]),
-
-      h('div', { style: 'margin-top:12px' }, [
-        statusLine(state.status ? state.status.text : '', state.status ? state.status.tone : ''),
       ]),
 
       h('div', { class: 'row row-between', style: 'margin-top:10px' }, [
@@ -833,11 +1226,14 @@ export async function render(ctx, feature) {
     ]);
   }
 
+  repaint = draw;
   draw();
+  detectPage();
   return root;
 }
 
 /** 供离线测试清理模块缓存 */
 export function resetCache() {
   cache = null;
+  repaint = null;
 }

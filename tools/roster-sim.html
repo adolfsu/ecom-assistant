@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>抖店商品管理 · 本地模拟（名单抓取 / 翻页）</title>
+<style>
+  body { font: 13px/1.5 -apple-system, "Microsoft YaHei", sans-serif; margin: 0; color: #222; background: #f5f6f8; }
+  .page { width: 1180px; margin: 0 auto; padding: 12px 16px 40px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; height: 40px; }
+  .tabs { display: flex; gap: 14px; border-bottom: 1px solid #e6e6e6; margin-bottom: 8px; }
+  .tab { padding: 8px 2px; color: #555; }
+  .tab.active { color: #1664ff; border-bottom: 2px solid #1664ff; }
+  .summary { display: flex; gap: 14px; align-items: center; height: 36px; }
+  .total { font-weight: 600; }
+  .tip { color: #999; }
+  .row { display: grid; grid-template-columns: 40px 1fr 130px 90px 80px 80px 150px 130px;
+    align-items: center; gap: 8px; background: #fff; border-bottom: 1px solid #eee; min-height: 92px; }
+  .cb { display: flex; justify-content: center; }
+  .product { display: flex; gap: 10px; align-items: flex-start; }
+  .thumb { width: 56px; height: 56px; background: #e8eefc; border-radius: 4px; flex: none; }
+  .info { min-width: 0; }
+  .product-title { font-weight: 500; line-height: 1.4; margin-bottom: 4px; }
+  .product-id, .id-value { color: #888; font-family: Consolas, monospace; font-size: 12px; }
+  .tags { display: flex; gap: 8px; color: #5b8ff9; font-size: 12px; margin-top: 4px; }
+  .tags span { color: #666; }
+  .price { color: #e34d3f; }
+  .listed { color: #333; }
+  .actions { display: flex; flex-direction: column; gap: 4px; color: #1664ff; font-size: 12px; }
+  button { padding: 2px 8px; }
+  .auxo-pagination { display: flex; gap: 6px; justify-content: flex-end; list-style: none; padding: 10px 0; }
+  .auxo-pagination li { min-width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;
+    border: 1px solid #ddd; background: #fff; cursor: pointer; }
+  .auxo-pagination li.active { border-color: #1664ff; color: #1664ff; }
+  .auxo-pagination li.disabled { color: #ccc; cursor: not-allowed; }
+  /* 干扰：筛选浮层里也有一堆复选框和「共 N 条」 */
+  .filter-pop { position: fixed; right: 24px; top: 90px; width: 240px; background: #fff; border: 1px solid #ddd;
+    padding: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  pre { background: #fff; padding: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="toolbar">
+    <strong>商品管理</strong>
+    <input placeholder="请输入商品名称/商品ID/商家编码，多条用逗号隔开" style="width:380px">
+    <button>查询</button><button>重置</button><button>导出查询商品</button>
+  </div>
+  <div class="tabs"><div class="tab active">售卖中</div><div class="tab">已下架</div><div class="tab">全部</div></div>
+  <div class="summary">
+    <span class="total" id="total">共 250 条</span>
+    <span class="tip">共 3 条待处理</span>
+    <button>批量编辑</button><button>清理无流量</button>
+  </div>
+  <div id="rows"></div>
+  <ul class="auxo-pagination" id="pager"></ul>
+</div>
+
+<div class="filter-pop" id="filter-pop">
+  <label><input type="checkbox">全选</label>
+  <label><input type="checkbox">售卖中</label>
+  <label><input type="checkbox">已下架</label>
+  <label><input type="checkbox">审核中</label>
+</div>
+
+<pre id="result">runtime…</pre>
+
+<script>
+const TOTAL = 250;
+const PAGE_SIZE = 100;
+const titles = [
+  '水草液肥鱼缸水草专用营养液草缸水草液肥颗粒肥泡肥综合液肥',
+  '鱼乐宝除氯气鱼缸净水剂硝化细菌水质稳定剂',
+  '净水剂水质专业澄清净化养鱼鱼缸净水鱼乐宝水质澄清',
+  '鱼缸净水片澄清净化水质除臭去腥水族箱鱼缸净水养鱼净水剂',
+  '【鱼缸专用净水片】清洁剂一滴净除臭去黄水浑浊水质净化',
+];
+
+/** 造一份像真页面的数据：250 条，第 3 页最后一条故意没有上架时间 */
+function productAt(index) {
+  const day = 26 - (index % 20);
+  return {
+    id: String(3826288202623700 + index),
+    title: titles[index % titles.length] + '（第' + (index + 1) + '件）',
+    listedAt: index === TOTAL - 1 ? '' : `2026/11/${String(day).padStart(2, '0')} 05:58:54`,
+    price: index % 2 ? '¥23.60 ~ ¥79.60' : '¥10.90 ~ ¥19.90',
+    stock: 1000 + index,
+    sales: 500 + index,
+    quality: 88,
+  };
+}
+
+const rowsBox = document.getElementById('rows');
+const pager = document.getElementById('pager');
+let page = 1;
+
+function render() {
+  rowsBox.textContent = '';
+  const start = (page - 1) * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, TOTAL);
+  for (let index = start; index < end; index += 1) {
+    const item = productAt(index);
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `
+      <label class="cb"><input type="checkbox" aria-label="勾选 ${item.id}"></label>
+      <div class="product">
+        <div class="thumb"></div>
+        <div class="info">
+          <div class="product-title">${item.title}</div>
+          ${index % 5 === 0
+            ? `<div class="product-id">ID:</div><div class="id-value">${item.id}</div>`
+            : `<div class="product-id">ID: ${item.id}</div>`}
+          <div class="tags"><span>现货模式</span><span>发布时间</span><button>预览</button><button>复制链接</button></div>
+        </div>
+      </div>
+      <div class="price">${item.price}</div>
+      <div class="stock">${item.stock}</div>
+      <div class="sales">${item.sales}</div>
+      <div class="quality">${item.quality}分</div>
+      <div class="listed">${item.listedAt || '-'}</div>
+      <div class="actions"><button>编辑</button><button>下架</button><button>更多</button></div>`;
+    rowsBox.append(row);
+  }
+  const pages = Math.ceil(TOTAL / PAGE_SIZE);
+  pager.textContent = '';
+  const prev = document.createElement('li');
+  prev.textContent = '‹';
+  prev.className = 'auxo-pagination-prev' + (page === 1 ? ' disabled' : '');
+  pager.append(prev);
+  for (let number = 1; number <= pages; number += 1) {
+    const li = document.createElement('li');
+    li.textContent = String(number);
+    li.className = 'auxo-pagination-item' + (number === page ? ' active' : '');
+    li.addEventListener('click', () => { page = number; render(); });
+    pager.append(li);
+  }
+  const next = document.createElement('li');
+  next.textContent = '›';
+  next.setAttribute('aria-label', '下一页');
+  next.className = 'auxo-pagination-next' + (page === pages ? ' disabled' : '');
+  if (page === pages) next.setAttribute('aria-disabled', 'true');
+  next.addEventListener('click', () => {
+    if (page < pages) { page += 1; render(); }
+  });
+  pager.append(next);
+}
+render();
+
+window.chrome = {
+  runtime: {
+    getManifest: () => ({ version: '2.4.0' }),
+    onMessage: { addListener: fn => { window.__listener = fn; } },
+  },
+};
+</script>
+
+<script src="../roster.js"></script>
+
+<script>
+const send = (type, payload) => new Promise(resolve => {
+  window.__listener(Object.assign({ type }, payload), null, resolve);
+});
+
+function summarise(data) {
+  return `ok=${data.ok} 条数=${(data.rows || []).length} 总数=${data.total} 页码=${data.page} 还有下一页=${data.hasNext}`;
+}
+
+(async () => {
+  if (new URLSearchParams(location.search).has('manual')) return;
+  const lines = [];
+  try {
+    const first = await send('ROSTER_SCRAPE');
+    lines.push('## P1 第一页');
+    lines.push(summarise(first));
+    lines.push(`第一条：${first.rows[0].id} | ${first.rows[0].name} | ${first.rows[0].listedAt}`);
+    lines.push(`最后一条：${first.rows[first.rows.length - 1].id}`);
+    lines.push(`名称里没有 ID：${first.rows.every(row => !/^ID[:：]/.test(row.name))}`);
+    lines.push(`名称里没有按钮/标签：${first.rows.every(row => !/^(编辑|下架|更多|预览|复制链接|现货模式|发布时间)/.test(row.name))}`);
+    lines.push(`日期都读到了：${first.rows.every(row => /^2026-11-\d{2}$/.test(row.listedAt))}`);
+    const page1Ids = first.rows.map(row => row.id);
+
+    const second = await send('ROSTER_NEXT');
+    lines.push('## P2 第二页');
+    lines.push(summarise(second));
+    const page2Ids = second.rows.map(row => row.id);
+    lines.push(`和第一页不重复：${page2Ids.every(id => !page1Ids.includes(id))}`);
+    lines.push(`第二条的标题：${second.rows[1].name}`);
+
+    const third = await send('ROSTER_NEXT');
+    lines.push('## P3 第三页（末页，50 条）');
+    lines.push(summarise(third));
+    lines.push(`没读到的上架时间条数：${third.rows.filter(row => !row.listedAt).length}`);
+    const all = [...page1Ids, ...page2Ids, ...third.rows.map(row => row.id)];
+    lines.push(`三页合计去重后：${new Set(all).size}`);
+
+    const beyond = await send('ROSTER_NEXT');
+    lines.push('## P4 末页再翻');
+    lines.push(`ok=${beyond.ok} last=${Boolean(beyond.last)} 错误=${beyond.error || ''}`);
+
+    lines.push('## 筛选浮层');
+    lines.push(`浮层里的「共 3 条待处理」没被当成总数：${first.total === 250}`);
+  } catch (error) {
+    lines.push('抛错：' + error.message);
+  }
+  document.getElementById('result').textContent = lines.join('\n');
+})();
+</script>
+</body>
+</html>

@@ -241,8 +241,42 @@ async function watchCreatedTab(tabId, timeout = 60000) {
   log(`新标签 ${tabId} 60 秒内没有加载完成，停止等待`);
 }
 
+/** 从这次点击后的报表下载中确认状态，页面仅需知道是否已开始、已完成或中断。 */
+async function compassDownloadReceipt(message, sender) {
+  const page = new URL(sender.url || sender.tab?.url);
+  const since = message.clickedAt;
+  const now = Date.now();
+  if (!sender.tab || page.origin !== 'https://compass.jinritemai.com'
+    || !Number.isSafeInteger(since) || since > now || now - since > 60000) return {};
+
+  const items = await chrome.downloads.search({ startedAfter: new Date(since - 1).toISOString(), orderBy: ['-startTime'] });
+  const match = items.find(item => {
+    if (item.byExtensionId || !(Date.parse(item.startTime) >= since)) return false;
+    const urls = [item.url, item.finalUrl].filter(Boolean);
+    const excel = /\.xlsx?$/i.test(item.filename) || /spreadsheetml|ms-excel/i.test(item.mime)
+      || urls.some(url => /\.xlsx?(?:[?#]|$)/i.test(url));
+    if (!excel) return false;
+    if (message.href && urls.includes(message.href)) return true;
+    try {
+      if (item.referrer) {
+        const ref = new URL(item.referrer);
+        return ref.origin === page.origin && (ref.pathname === '/' || ref.pathname === page.pathname);
+      }
+      return urls.some(url => new URL(url).origin === page.origin);
+    } catch {
+      return false;
+    }
+  });
+  return match ? { state: match.state } : {};
+}
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const senderTabId = sender.tab ? sender.tab.id : null;
+
+  if (message.type === 'COMPASS_DOWNLOAD_RECEIPT') {
+    compassDownloadReceipt(message, sender).then(reply, () => reply({}));
+    return true;
+  }
 
   if (message.type === 'SIMILAR_REGISTER_LIST') {
     chrome.storage.local.set({ [LIST_TAB_KEY]: senderTabId });

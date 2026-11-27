@@ -30,7 +30,14 @@ export const MSG = {
   // 罗盘一键导出（compass.js，只在 compass.jinritemai.com 注入）
   COMPASS_PING: 'COMPASS_PING',
   COMPASS_SCAN: 'COMPASS_SCAN',
+  COMPASS_PROBE: 'COMPASS_PROBE',
   COMPASS_EXPORT: 'COMPASS_EXPORT',
+  COMPASS_SEARCH_PRODUCT: 'COMPASS_SEARCH_PRODUCT',
+  COMPASS_DOWNLOAD_RECEIPT: 'COMPASS_DOWNLOAD_RECEIPT',
+  // 商品管理名单（roster.js，只在抖店后台按需注入）
+  ROSTER_PING: 'ROSTER_PING',
+  ROSTER_SCRAPE: 'ROSTER_SCRAPE',
+  ROSTER_NEXT: 'ROSTER_NEXT',
 };
 
 export class MessageError extends Error {

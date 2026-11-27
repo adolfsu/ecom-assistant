@@ -182,21 +182,33 @@ const ctx = {
   },
 };
 
-async function draw() {
+// 切标签页与路由跳转可能同时触发重绘。视图会登记自己的刷新回调，需按顺序挂载。
+let renderQueue = Promise.resolve();
+let renderRequest = 0;
+let renderedHash = '';
+
+function draw() {
+  const request = ++renderRequest;
+  const next = () => request === renderRequest && renderRoute(request);
+  renderQueue = renderQueue.then(next, next);
+  return renderQueue;
+}
+
+async function renderRoute(request) {
   const view = qs('#view');
   if (!view) return;
+  const hash = location.hash;
 
   // 默认启动页
   if (currentRoute.name === 'start') {
     const start = await read(KEYS.startPage, '#/home');
-    location.hash = start || '#/home';
+    if (request === renderRequest) location.hash = start || '#/home';
     return;
   }
 
   const renderer = VIEWS[currentRoute.name];
-  clear(view);
   if (!renderer) {
-    view.append(h('div', { class: 'empty' }, [
+    view.replaceChildren(h('div', { class: 'empty' }, [
       h('div', { class: 'empty-title', text: '页面不存在' }),
       h('p', { text: location.hash }),
     ]));
@@ -206,10 +218,14 @@ async function draw() {
   buildRail();
   try {
     const node = await renderer(ctx);
-    view.append(node);
-    view.scrollTop = 0;
+    if (request !== renderRequest) return;
+    const scroll = renderedHash === hash ? view.scrollTop : 0;
+    view.replaceChildren(node);
+    renderedHash = hash;
+    view.scrollTop = scroll;
   } catch (error) {
-    view.append(h('div', { class: 'notice' }, [
+    if (request !== renderRequest) return;
+    view.replaceChildren(h('div', { class: 'notice' }, [
       h('span', { html: icon('alert') }),
       h('div', {}, [
         h('div', { text: '页面渲染失败' }),

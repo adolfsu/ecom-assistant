@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>罗盘导出弹窗 · 本地模拟（验证 compass.js）</title>
+<title>罗盘商品页 · 本地模拟（指标配置 / 下载明细 / 探测器）</title>
 <style>
   body { font: 13px/1.6 -apple-system, "Microsoft YaHei", sans-serif; margin: 16px; color: #222; }
-  .toolbar { display: flex; gap: 8px; align-items: center; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .periods { display: flex; gap: 6px; margin-bottom: 8px; }
   button { padding: 4px 12px; }
   /* Auxo 的复选框：input 是 0×0，可点区域在 label 上 */
   .auxo-checkbox-wrapper { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; }
@@ -15,7 +16,7 @@
   .auxo-modal { position: fixed; inset: 0; display: none; background: rgba(0,0,0,.35); }
   .auxo-modal.open { display: block; }
   .auxo-modal-content { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    width: 560px; max-height: 70vh; background: #fff; border-radius: 8px; display: flex; flex-direction: column; }
+    width: 600px; max-height: 70vh; background: #fff; border-radius: 8px; display: flex; flex-direction: column; }
   .auxo-modal-header { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid #eee; }
   .auxo-tabs { display: flex; gap: 16px; padding: 0 16px; border-bottom: 1px solid #eee; }
   .auxo-tabs-tab { padding: 8px 0; cursor: pointer; color: #666; }
@@ -24,9 +25,16 @@
   .group { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .group[hidden] { display: none; }
   .auxo-modal-footer { padding: 10px 16px; border-top: 1px solid #eee; text-align: right; display: flex; gap: 8px; justify-content: flex-end; }
-  /* 干扰项：筛选浮层，同样一堆复选框，但不含「导出」字样 */
-  .filter-pop { position: fixed; right: 20px; top: 80px; width: 260px; padding: 12px; background: #fff;
+  /* 干扰项：筛选浮层，同样一堆复选框、也有「确定」，但没有「显示列设置」标题 */
+  .filter-pop { position: fixed; right: 20px; top: 120px; width: 260px; padding: 12px; background: #fff;
     border: 1px solid #ddd; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  /* 干扰项：下载明细的 hover 下拉 */
+  .menu-wrap { position: relative; display: inline-block; }
+  .menu { position: absolute; left: 0; top: 100%; min-width: 150px; background: #fff; border: 1px solid #ddd;
+    border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,.12); padding: 4px 0; z-index: 10; }
+  .menu[hidden] { display: none; }
+  .menu-item { padding: 6px 14px; cursor: pointer; white-space: nowrap; }
+  .menu-item:hover { background: #f2f5ff; }
   .auxo-message { position: fixed; left: 50%; top: 24px; transform: translateX(-50%); padding: 8px 16px;
     background: #333; color: #fff; border-radius: 4px; display: none; }
   pre { background: #f6f6f6; padding: 10px; white-space: pre-wrap; }
@@ -36,9 +44,22 @@
 
 <div class="toolbar">
   <button>批量操作</button>
-  <button id="export-entry">导出明细</button>
-  <button>导出记录</button>
-  <button>新建商品</button>
+  <button id="columns-entry">指标配置</button>
+  <div class="menu-wrap" id="download-wrap">
+    <button id="download-entry">下载明细</button>
+    <div class="menu" id="download-menu" hidden>
+      <div class="menu-item" data-act="current">下载当前明细</div>
+      <div class="menu-item" data-act="custom">自定义下载明细</div>
+    </div>
+  </div>
+  <button>关注商品</button>
+</div>
+
+<div class="periods" id="periods">
+  <button>昨日</button>
+  <button>近7天</button>
+  <button class="is-active">近30天</button>
+  <button>近90天</button>
 </div>
 
 <div class="filter-pop" id="filter-pop">
@@ -54,53 +75,45 @@
   <div style="width:100%"><button>重置</button><button>确定</button></div>
 </div>
 
-<div class="auxo-modal" id="modal">
+<div class="auxo-modal" id="columns-modal">
   <div class="auxo-modal-content">
-    <div class="auxo-modal-header">导出明细</div>
+    <div class="auxo-modal-header">显示列设置</div>
     <div class="auxo-tabs">
       <div class="auxo-tabs-tab is-active">基础信息</div>
       <div class="auxo-tabs-tab">流量数据</div>
       <div class="auxo-tabs-tab">交易数据</div>
     </div>
     <div class="auxo-modal-body">
-      <div class="group" data-group="0" style="margin-bottom:8px">
-        <span style="width:100%;color:#888">统计周期</span>
-        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>昨日</span></label>
-        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近7天</span></label>
-        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近30天</span></label>
-        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近90天</span></label>
-      </div>
-      <div class="group" data-group="0">
-        <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input" value="全选"><span class="auxo-checkbox"></span><span>全选</span></label>
-      </div>
       <div class="group" data-group="0"></div>
       <div class="group" data-group="1" hidden></div>
       <div class="group" data-group="2" hidden></div>
     </div>
     <div class="auxo-modal-footer">
-      <button>取消</button>
-      <button id="confirm">确定导出</button>
+      <button id="columns-cancel">取消</button>
+      <button id="columns-confirm">确定</button>
     </div>
   </div>
 </div>
 
-<div class="auxo-message" id="toast">导出任务已提交，请到下载中心查看</div>
+<div class="auxo-message" id="toast">下载任务已提交，请到下载中心查看</div>
 <pre id="result">runtime…</pre>
 
 <script>
-/* 26 个真实列名，按罗盘的三组摊开 */
+/* 真实罗盘商品列表的列名（统计周期已挪到页面上，不再在这里） */
 const GROUPS = [
-  ['统计周期', '商品名称', '商品编码', '载体', '终端类型', '品类', '自营/合作', '结算金额', '退款后用户支付金额（支付时间）', '成交金额'],
+  ['全选', '商品名称', '商品编码', '载体', '终端类型', '品类', '自营/合作', '结算金额', '退款后用户支付金额（支付时间）', '成交金额'],
   ['商品曝光人数', '商品点击人数', '成交人数', '商品曝光次数', '商品点击次数', '曝光点击率（人数）'],
   ['用户支付金额', '投放消耗（店铺被投）', '投放费比（剔除退款、店铺被投）', '投放消耗（推商品）', '退款金额（支付时间）',
    '净成交金额', '曝光支付率（人数）', '成交订单数', '点击支付率（人数）', '上架时间'],
 ];
 
-const modal = document.getElementById('modal');
+const modal = document.getElementById('columns-modal');
 const tabs = [...document.querySelectorAll('.auxo-tabs-tab')];
 const groups = [...document.querySelectorAll('.group[data-group]')];
+const toast = document.getElementById('toast');
+let downloads = 0;
+let periods = [];
 
-/* 造列：基础组第一格是「全选」，后面才是列 */
 GROUPS.forEach((labels, index) => {
   const box = groups.find(node => Number(node.dataset.group) === index);
   for (const label of labels) {
@@ -120,16 +133,40 @@ tabs.forEach((tab, index) => {
   });
 });
 
-document.getElementById('export-entry').addEventListener('click', () => modal.classList.add('open'));
-document.getElementById('confirm').addEventListener('click', () => {
-  modal.classList.remove('open');
-  document.getElementById('toast').style.display = 'block';
+document.getElementById('columns-entry').addEventListener('click', () => modal.classList.add('open'));
+document.getElementById('columns-confirm').addEventListener('click', () => modal.classList.remove('open'));
+document.getElementById('columns-cancel').addEventListener('click', () => modal.classList.remove('open'));
+
+/* 下载明细：真站是 hover 出菜单，这里按同样方式实现（mouseover 冒泡 + mouseenter） */
+const menu = document.getElementById('download-menu');
+const wrap = document.getElementById('download-wrap');
+for (const type of ['mouseenter', 'mouseover', 'pointerover']) {
+  wrap.addEventListener(type, () => { menu.hidden = false; });
+}
+wrap.addEventListener('mouseleave', () => { menu.hidden = true; });
+menu.addEventListener('click', event => {
+  const item = event.target.closest('.menu-item');
+  if (!item) return;
+  menu.hidden = true;
+  if (item.dataset.act === 'current') {
+    downloads += 1;
+    toast.style.display = 'block';
+    toast.textContent = '下载任务已提交，请到下载中心查看';
+  }
+});
+
+document.getElementById('periods').addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  periods.push(button.textContent.trim());
+  [...button.parentElement.children].forEach(node => node.classList.remove('is-active'));
+  button.classList.add('is-active');
 });
 
 /* chrome 替身：compass.js 只用到 getManifest 与 onMessage */
 window.chrome = {
   runtime: {
-    getManifest: () => ({ version: '2.3.0' }),
+    getManifest: () => ({ version: '2.3.3' }),
     onMessage: { addListener: fn => { window.__listener = fn; } },
   },
 };
@@ -147,7 +184,7 @@ const DEFAULT_COLUMNS = ['商品编码', '商品名称', '上架时间', '商品
 
 function readAll() {
   const out = [];
-  groups.forEach((group, index) => {
+  groups.forEach(group => {
     const wasHidden = group.hidden;
     group.hidden = false;
     for (const input of group.querySelectorAll('input[type="checkbox"]')) {
@@ -160,41 +197,62 @@ function readAll() {
 }
 
 (async () => {
+  if (new URLSearchParams(location.search).has('manual')) return;
   const lines = [];
 
   async function scenario(name, preset) {
     lines.push(`\n## ${name}`);
+    const before = downloads;
     const result = await send('COMPASS_EXPORT', { preset });
-    lines.push(`ok=${result.ok} on=${result.columns && result.columns.on} off=${result.columns && result.columns.off} `
-      + `missing=${JSON.stringify((result.columns && result.columns.missing) || [])} failed=${JSON.stringify(result.failed || [])}`);
+    lines.push(`ok=${result.ok} mode=${result.mode} on=${result.columns && result.columns.on} `
+      + `off=${result.columns && result.columns.off} missing=${JSON.stringify((result.columns && result.columns.missing) || [])} `
+      + `failed=${JSON.stringify(result.failed || [])} downloaded=${result.downloaded}`);
     if (!result.ok) lines.push('错误：' + result.error);
     lines.push('周期：' + (result.periodNote || '（未处理）'));
     lines.push('提示：' + (result.toast || '（没等到）'));
+    lines.push('下载次数变化：' + (downloads - before));
     lines.push('日志：' + (result.logs || []).join(' / '));
     const checked = readAll().filter(line => line.startsWith('[x]')).map(line => line.slice(4));
     lines.push(`实际勾选 ${checked.length}：` + checked.join('、'));
+    lines.push('面板已关闭：' + !modal.classList.contains('open'));
     return result;
   }
 
   try {
+    // 1. 探测器：面板关着，应当自己点「指标配置」再读
+    const probe = await send('COMPASS_PROBE');
+    lines.push(`\n## P 探测器`);
+    lines.push(`ok=${probe.ok} opened=${probe.opened} 列数=${(probe.items || []).length} `
+      + `分组=${(probe.items && probe.tabs ? probe.tabs.length : 0)} columnsLike=${probe.columnsLike}`);
+    lines.push('结论：' + probe.summary);
+    lines.push('入口按钮：' + (probe.buttons || []).map(b => b.text).join(' / '));
+    lines.push('弹层数：' + (probe.layers || []).length);
+    lines.push('分组名：' + ((probe.tabs || []).join('、') || '（无）'));
+    modal.classList.remove('open');
+
     const scan = await send('COMPASS_SCAN');
-    lines.push(`SCAN ok=${scan.ok} 列数=${(scan.items || []).length} 分组=${scan.tabCount}`);
+    lines.push(`\n## S 扫描`);
+    lines.push(`ok=${scan.ok} mode=${scan.mode} 列数=${(scan.items || []).length} 分组=${scan.tabCount}`);
     if (!scan.ok) lines.push('SCAN 错误：' + scan.error);
+    modal.classList.remove('open');
 
     await scenario('A 默认 10 列（严格）', { columns: DEFAULT_COLUMNS, period: '近30天', strict: true });
 
-    await scenario('B 只给商品编码 → 自动补 5 个必需列', { columns: ['商品编码'], strict: true });
+    await scenario('B 只给商品编码 → 自动补 6 个必需列', { columns: ['商品编码'], strict: true });
 
-    // C：先手动多勾一列，验证宽松模式不会把它取消
     const extra = [...document.querySelectorAll('input[type="checkbox"]')]
       .find(input => input.value === '投放消耗（推商品）');
+    modal.classList.add('open');
     if (extra) extra.click();
-    await scenario('C 宽松模式保留页面上多勾的那列', { columns: ['商品编码'], strict: false });
+    modal.classList.remove('open');
+    await scenario('C 宽松模式保留页面上多勾的那列', { columns: ['商品编码'], strict: false, period: '近7天' });
   } catch (error) {
     lines.push('抛错：' + error.message);
   }
 
-  lines.push('\n弹窗是否已关闭：' + (!modal.classList.contains('open')));
+  lines.push('\n页面周期点击记录：' + (periods.join(' / ') || '（没点）'));
+  lines.push('下载总次数：' + downloads);
+  lines.push('弹窗是否已关闭：' + (!modal.classList.contains('open')));
   document.getElementById('result').textContent = lines.join('\n');
   document.title = 'done';
 })();

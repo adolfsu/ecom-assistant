@@ -42,6 +42,10 @@ export const KEYS = {
   diagnoseTable: 'diagnoseTable',
   // 罗盘一键导出：要勾哪些列、统计周期，长期保存
   compassPreset: 'compassExportPreset',
+  // 罗盘导出的多套命名预设：{ id, name, columns, period, strict, savedAt }
+  compassPresets: 'compassExportPresets',
+  // 商品管理名单：抓回来的 ID/名称/上架时间，以及核对状态、已剔除的 ID
+  diagnoseRoster: 'diagnoseRoster',
 };
 
 /** 清理数据时只动这些前缀，绝不 unshift 整个 storage.local */

@@ -16,6 +16,7 @@ export const ESSENTIAL = [
   { key: 'name', label: '商品名称', names: ['商品名称', '商品名'] },
   { key: 'listedAt', label: '上架时间', names: ['上架时间', '首次上架时间', '创建时间'] },
   { key: 'exposure', label: '商品曝光人数', names: ['商品曝光人数', '曝光人数'] },
+  { key: 'clicks', label: '商品点击人数', names: ['商品点击人数', '点击人数', '点击UV'] },
   { key: 'orders', label: '成交订单数', names: ['成交订单数', '订单数', '成交单数'] },
   { key: 'amount', label: '成交金额', names: ['成交金额', '支付金额', '成交额'] },
 ];
@@ -36,11 +37,18 @@ export const DEFAULT_COLUMNS = [
 
 export const PERIODS = [
   { value: '', label: '保持页面当前设置' },
-  { value: '昨日', label: '昨日' },
+  { value: '近1天', label: '近 1 天' },
   { value: '近7天', label: '近 7 天' },
   { value: '近14天', label: '近 14 天' },
   { value: '近30天', label: '近 30 天' },
   { value: '近90天', label: '近 90 天' },
+];
+
+/** 已知的商品列表列清单，首次使用即可选列。手动探测后使用罗盘返回的清单。 */
+export const DEFAULT_AVAILABLE = [
+  ...DEFAULT_COLUMNS, '载体', '终端类型', '品类', '自营/合作', '结算金额', '退款后用户支付金额（支付时间）',
+  '商品曝光次数', '商品点击次数', '用户支付金额', '投放消耗（店铺被投）', '投放费比（剔除退款、店铺被投）',
+  '投放消耗（推商品）', '退款金额（支付时间）', '净成交金额', '点击支付率（人数）',
 ];
 
 export const DEFAULT_PRESET = {
@@ -50,6 +58,7 @@ export const DEFAULT_PRESET = {
   strict: true,
   // 上次从页面读到的列清单，重开面板不用再读一遍
   available: [],
+  periods: [],
   checkedAt: 0,
 };
 
@@ -76,17 +85,16 @@ export function isAllLabel(value) {
 
 export function normalizePreset(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
-  const columns = Array.isArray(source.columns)
-    ? source.columns.map(item => normText(item)).filter(Boolean)
-    : DEFAULT_COLUMNS.slice();
-  const available = Array.isArray(source.available)
-    ? source.available.map(item => normText(item)).filter(Boolean)
-    : [];
+  const labels = list => [...new Set((Array.isArray(list) ? list : [])
+    .map(normText).filter(item => item && !isAllLabel(item)))];
+  const columns = labels(source.columns);
+  const available = labels(source.available);
   return {
     columns: columns.length ? columns : DEFAULT_COLUMNS.slice(),
     period: typeof source.period === 'string' ? source.period : '',
     strict: source.strict !== false,
     available,
+    periods: labels(source.periods),
     checkedAt: Number(source.checkedAt || 0),
   };
 }
@@ -145,20 +153,16 @@ export function pickMatch(want, pool) {
 /** 补齐分析必需列，缺的放最前面（导出表里也排在前面，看着顺） */
 export function ensureEssential(columns) {
   const list = Array.isArray(columns) ? columns.map(item => normText(item)).filter(Boolean) : [];
-  const added = [];
-  for (const essential of ESSENTIAL) {
-    const has = list.some(item => essential.names.some(name => normLabel(item) === normLabel(name)));
-    if (!has) added.push(essential.label);
-  }
-  return [...added, ...list];
+  return [...missingEssential(list), ...list];
 }
 
 /** 用户清单里没有、但会被自动补上的必需列 */
 export function missingEssential(columns) {
   const list = Array.isArray(columns) ? columns : [];
-  return ESSENTIAL.filter(essential =>
-    !list.some(item => essential.names.some(name => normLabel(item) === normLabel(name)))
-  ).map(item => item.label);
+  return ESSENTIAL.filter(essential => {
+    const aliases = ALIAS_GROUPS.find(group => group.includes(essential.label)) || essential.names;
+    return !list.some(item => aliases.some(alias => normLabel(alias) === normLabel(item)));
+  }).map(item => item.label);
 }
 
 /**
@@ -175,6 +179,7 @@ export function planColumns(items, preset) {
   const missing = [];
   const rest = pool.slice();
   for (const want of wanted) {
+    if (on.includes(pickMatch(want, pool))) continue;
     const hit = pickMatch(want, rest);
     if (hit) {
       if (!on.includes(hit)) on.push(hit);
@@ -183,10 +188,8 @@ export function planColumns(items, preset) {
       missing.push(want);
     }
   }
-  if (preset && preset.strict === false) {
-    for (const row of rows) {
-      if (row.checked && !on.includes(row.label)) on.push(row.label);
-    }
+  for (const row of rows) {
+    if (row.checked && (row.disabled || preset?.strict === false) && !on.includes(row.label)) on.push(row.label);
   }
   const off = pool.filter(label => !on.includes(label));
   return { on, off, missing };
