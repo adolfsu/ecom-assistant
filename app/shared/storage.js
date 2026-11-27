@@ -36,10 +36,14 @@ export const KEYS = {
   variantProgress: 'variantProgress',
   variantDebug: 'variantDebug',
   variantPending: 'variantPending',
+
+  // 商品体检：预设长期保存，最近一次导入的表留在本机，重开面板不用再拖
+  diagnosePreset: 'diagnosePreset',
+  diagnoseTable: 'diagnoseTable',
 };
 
 /** 清理数据时只动这些前缀，绝不 unshift 整个 storage.local */
-export const OWNED_PREFIXES = ['ui.', 'doudianBatch', 'similar', 'skuFillRun', 'variant', 'tasks'];
+export const OWNED_PREFIXES = ['ui.', 'doudianBatch', 'similar', 'skuFillRun', 'variant', 'diagnose', 'tasks'];
 
 const local = () => chrome.storage.local;
 

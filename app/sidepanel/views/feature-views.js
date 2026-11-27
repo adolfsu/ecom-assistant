@@ -9,9 +9,11 @@
 import { render as skuFill } from './feature-sku-fill.js';
 import { render as similarPublish } from './feature-similar-publish.js';
 import { render as copyVariants } from './feature-copy-variants.js';
+import { render as productDiagnose } from './feature-product-diagnose.js';
 
 export const featureViews = {
   'sku-fill': skuFill,
   'similar-publish': similarPublish,
   'copy-variants': copyVariants,
+  'product-diagnose': productDiagnose,
 };
