@@ -11,8 +11,11 @@
 const LIST_TAB_KEY = 'similarListTabId';
 const PENDING_KEY = 'similarPending';
 const ORPHAN_KEY = 'similarOrphans';
+const HOLD_KEY = 'similarHoldTabs';
 const LOG_KEY = 'similarDebug';
 const PENDING_TTL = 180000;
+// 失败页最多留几张：留着方便人工改完手动发布，但不能让一次跑批堆出二十个标签
+const HOLD_MAX = 4;
 
 /**
  * 注入到页面「主世界」的钩子：记录平台自己调 window.open 的结果。
@@ -62,6 +65,37 @@ function sendToTab(tabId, message) {
 }
 
 /** 把「这一条的结果」转回列表页，由列表页继续下一条 */
+/**
+ * 记住「留着给人改」的失败页，超过上限就关掉最早的那张。
+ * 关之前先 get 一下，用户已经手动关掉的标签自动从名单里剔掉，不占名额。
+ */
+async function rememberHeldTab(tabId) {
+  if (!tabId) return;
+  const data = await chrome.storage.local.get([HOLD_KEY]);
+  const stored = Array.isArray(data[HOLD_KEY]) ? data[HOLD_KEY] : [];
+  const alive = [];
+  for (const item of stored) {
+    if (!item || !item.tabId || item.tabId === tabId) continue;
+    try {
+      await chrome.tabs.get(item.tabId);
+      alive.push(item);
+    } catch {
+      /* 已经关掉了 */
+    }
+  }
+  alive.push({ tabId, at: Date.now() });
+  while (alive.length > HOLD_MAX) {
+    const oldest = alive.shift();
+    try {
+      await chrome.tabs.remove(oldest.tabId);
+      log(`已保留 ${HOLD_MAX} 个失败页，关掉更早的那一个（标签 ${oldest.tabId}），避免越堆越多`);
+    } catch {
+      /* 已经关掉了 */
+    }
+  }
+  await chrome.storage.local.set({ [HOLD_KEY]: alive });
+}
+
 async function notifyList(payload) {
   const data = await chrome.storage.local.get([LIST_TAB_KEY]);
   const listTabId = data[LIST_TAB_KEY];
@@ -311,27 +345,31 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     (async () => {
       const data = await chrome.storage.local.get([LIST_TAB_KEY]);
       const listTabId = data[LIST_TAB_KEY];
-      // 成功才关闭发布页；失败保留页面，方便人工看校验提示。
-      // 裂变链接一次会开十几二十个，失败页全留着反而看不到重点，
-      // 失败原因已经随结果回传，所以变体模式下成败都关。
-      // 只填不发（keepTab）时不关：用户要自己核对标题和主图。
-      if (publishTabId && !message.keepTab && (message.ok || message.variant) && publishTabId !== listTabId) {
+      // holdTab：类目这类「人才能改」的失败，页面留着，改完手动点发布。
+      // keepTab：只填不发模式，页面留着给人核对。
+      // 其余失败（页面加载、元素找不到）没有可改的东西，留着只是噪音，照旧关掉。
+      const holdTab = Boolean(message.holdTab) && !message.ok;
+      if (holdTab) await rememberHeldTab(publishTabId);
+      if (publishTabId && !message.keepTab && !holdTab && (message.ok || message.variant) && publishTabId !== listTabId) {
         await chrome.tabs.remove(publishTabId).catch(() => {});
       }
       if (!listTabId) {
         reply({ ok: false, error: '列表页标签已关闭' });
         return;
       }
-      if (message.keepTab) {
+      if (message.keepTab && !holdTab) {
         // 只填模式：发布页留在那里，把列表页切回前台，
         // 否则列表页一直在后台，定时器被节流、平台的 window.open 也更容易被拦
         await chrome.tabs.update(listTabId, { active: true }).catch(() => {});
       }
+      // 保留失败页时不切前台：用户就停在那一页上改类目、手动发布。
+      // 列表页留在后台继续跑下一条（脚本是定向执行的，不受焦点影响）
       const forwarded = await notifyList({
         ok: Boolean(message.ok),
         filled: Boolean(message.filled),
         reason: message.reason || '',
-        issues: Array.isArray(message.issues) ? message.issues : []
+        issues: Array.isArray(message.issues) ? message.issues : [],
+        contentIssue: Boolean(message.contentIssue)
       });
       log(forwarded ? '结果已转回列表页' : '列表页没有响应，可能已被刷新');
       reply({ ok: true, forwarded });

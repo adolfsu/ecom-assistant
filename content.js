@@ -1,5 +1,5 @@
 (() => {
-  const scriptVersion = '0.9.10';
+  const scriptVersion = '0.9.11';
   if (window.__doudianSheetFillVersion === scriptVersion) return;
   window.__doudianSheetFillVersion = scriptVersion;
 

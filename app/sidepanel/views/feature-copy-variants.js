@@ -635,6 +635,8 @@ export async function render(ctx, feature) {
       : `还没有运行日志。跑一次后这里会记录：搜索源商品 / 打开发布页 / 填商品标题 / 填导购短标题 / 换主图${filledOnly ? '' : ' / 发布结果'}。`;
 
     const hasResults = results.length > 0;
+    // 类目这类「人才能改」的失败，页面留着，提醒一句怎么接着做
+    const heldCount = results.filter(item => item.contentIssue).length;
 
     return h('div', {}, [
       h('div', { class: 'card' }, [
@@ -693,6 +695,15 @@ export async function render(ctx, feature) {
             h('span', { class: 'fail', text: `失败 ${info.failed}` }),
             h('span', { class: 'muted', text: ` · 共 ${total || results.length} 条` }),
           ]),
+          heldCount
+            ? h('div', { class: 'notice', style: 'margin-top:8px' }, [
+              h('span', { html: icon('info') }),
+              h('div', {}, [
+                h('div', { text: `有 ${heldCount} 条是类目这类需要人工处理的失败，对应页面已保留。` }),
+                h('div', { style: 'margin-top:2px;opacity:.85', text: '在有问题的页面里改好类目后直接点「发布商品」即可；最多同时保留 4 个，超出的会自动关掉最早的。' }),
+              ]),
+            ])
+            : null,
           h('div', { class: 'result-actions' }, [
             h('button', {
               class: 'btn btn-sm',
@@ -715,6 +726,9 @@ export async function render(ctx, feature) {
               h('div', { class: 'result-sub mono', text: item.image || '未配图' }),
               item.ok && item.filled ? h('div', { class: 'result-sub', text: '已填好，未发布' }) : null,
               item.ok ? null : h('div', { class: 'result-sub', text: variantFailure(item) }),
+              item.contentIssue
+                ? h('div', { class: 'result-sub', text: '这个页面已保留：改完类目后可直接在那页手动点发布' })
+                : null,
             ]),
           ]))),
         ])

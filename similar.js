@@ -8,7 +8,7 @@
  * 列表页走 runVariants()，发布页由 SIMILAR_PUBLISH.variant 触发 applyVariant()。
  */
 (() => {
-  const VERSION = '0.9.10';
+  const VERSION = '0.9.11';
   if (window.__doudianSimilar) return;
   window.__doudianSimilar = VERSION;
 
@@ -2204,7 +2204,7 @@
   }
 
   /** 看起来像「错误/校验」文案的句子 */
-  const ISSUE_PATTERN = /(失败|错误|异常|不能为空|请填写|请选择|请完善|必填|未通过|不支持|超出|超限|违规|重复|已存在|无效|非法|请上传|必选)/;
+  const ISSUE_PATTERN = /(失败|错误|异常|不能为空|请填写|请选择|请完善|必填|未通过|不支持|超出|超限|违规|重复|已存在|无效|非法|请上传|必选|有误|不符|不正确|建议修改|建议改为|建议更改为|请修改|不能发布|无法发布)/;
 
   /**
    * 收集页面上的错误/校验提示（浮层 + 表单内联），去重后最多 6 条。
@@ -2214,7 +2214,7 @@
     const found = [];
     const push = text => {
       const value = norm(text);
-      if (!value || value.length < 2 || value.length > 120) return;
+      if (!value || value.length < 2 || value.length > 160) return;
       if (!ISSUE_PATTERN.test(value)) return;
       if (!found.includes(value)) found.push(value);
     };
@@ -2222,11 +2222,34 @@
     allVisible('[class*="toast" i], [class*="message" i], [class*="notification" i], [class*="alert" i], [role="alert"]')
       .forEach(element => push(element.textContent));
 
-    allVisible('[class*="error" i], [class*="invalid" i], [class*="warning" i], [class*="danger" i]')
+    // explain / help / hint / tips：抖店把字段级校验（「商品类目填写有误，建议修改为…」）
+    // 放在这类容器里，class 名不带 error，只靠上面那组会漏掉
+    allVisible('[class*="error" i], [class*="invalid" i], [class*="warning" i], [class*="danger" i], [class*="explain" i], [class*="help" i], [class*="hint" i], [class*="tips" i]')
       .filter(element => element.childElementCount <= 3)
       .forEach(element => push(element.textContent));
 
     return found.slice(0, 6).map(text => text.slice(0, 80));
+  }
+
+  /** 类目类提示：这类错误脚本改不了，必须人工改类目，直接记失败继续下一条 */
+  const CATEGORY_PATTERN = /类目/;
+  const CATEGORY_ISSUE = /(有误|不符|不正确|建议修改|建议改为|建议更改为|请修改|错误|不能为空|请选择|未通过)/;
+
+  function isCategoryIssue(text) {
+    const value = norm(text);
+    return Boolean(value) && CATEGORY_PATTERN.test(value) && CATEGORY_ISSUE.test(value);
+  }
+
+  /** 页面当前就挂着的类目错误（不点发布也知道这条发不出去） */
+  function findCategoryIssue() {
+    const nodes = allVisible('[class*="explain" i], [class*="help" i], [class*="hint" i], [class*="tips" i], [class*="error" i], [class*="invalid" i], [class*="warning" i], [class*="danger" i], [class*="message" i]')
+      .filter(element => element.childElementCount <= 3);
+    for (const element of nodes) {
+      const text = norm(element.textContent);
+      if (text.length < 4 || text.length > 160) continue;
+      if (isCategoryIssue(text)) return text;
+    }
+    return '';
   }
 
   /** 只保留「这次新出现」的提示：点击前就存在的校验文案不能算本次失败 */
@@ -2260,6 +2283,16 @@
     // 类目识别是平台在后台单独跑的一件事，识别没完就点发布只会弹「请完成后再发布」
     await waitCategoryReady();
 
+    // 页面已经明说「类目填写有误」，点多少次都会被打回：直接记失败，页面留给人工改
+    const categoryIssue = findCategoryIssue();
+    if (categoryIssue) {
+      logStep(`页面已提示类目问题，不再尝试发布：${categoryIssue}`);
+      const error = new Error(`发布失败：${categoryIssue}`);
+      error.issues = [categoryIssue];
+      error.contentIssue = true;
+      throw error;
+    }
+
     const deadline = Date.now() + 180000;
     const MAX_TRIES = 4;
     let outcome = null;
@@ -2291,7 +2324,11 @@
         if (/商品提交成功|提交成功|继续发布商品视频/.test(text)) return { ok: true };
         // 新冒出来的校验提示：立刻判失败，不必等满超时（「类目识别中」这种还算不上失败）
         const fresh = diffIssues(baseline, collectIssues()).filter(item => !isBusyNote(item));
-        if (fresh.length) return { ok: false, reason: fresh[0], issues: fresh };
+        if (fresh.length) {
+          // 类目错是内容问题：脚本重试多少次都一样，标记出来让列表页直接跳过这条
+          const contentIssue = fresh.some(item => isCategoryIssue(item));
+          return { ok: false, reason: fresh[0], issues: fresh, contentIssue };
+        }
         // 「商品类目识别中，请完成后再发布」：平台还没准备好，等它跑完再点一次
         const busy = findBusyNote();
         if (busy && busy !== busyBefore) return { retry: true, note: busy };
@@ -2334,6 +2371,7 @@
       const issues = Array.isArray(outcome.issues) && outcome.issues.length ? outcome.issues : [outcome.reason || '发布失败'];
       const error = new Error(`发布失败：${issues[0]}`);
       error.issues = issues;
+      error.contentIssue = Boolean(outcome.contentIssue);
       throw error;
     }
 
@@ -2566,7 +2604,7 @@
         persist();
 
         const item = runtime.variants[index];
-        const fail = (reason, issues) => {
+        const fail = (reason, issues, extra = {}) => {
           runtime.results.push({
             no: item.no,
             title: item.title,
@@ -2574,7 +2612,8 @@
             ok: false,
             reason: reason || '',
             issues: issues || [],
-            at: Date.now()
+            at: Date.now(),
+            ...extra
           });
           persist();
         };
@@ -2655,6 +2694,18 @@
             { index, total }
           );
           await sleep(1500);
+          continue;
+        }
+
+        // 类目填写有误这类内容问题：脚本重试多少次都一样，页面已保留给人工改。
+        // 不计入「连续失败」——它不是页面级故障，停批也解决不了，继续下一条更省事
+        if (signal.contentIssue) {
+          fail(signal.reason, signal.issues, { contentIssue: true });
+          report(`第 ${index + 1}/${total} 条：${signal.reason || '类目问题'}（页面已保留，改完手动发布；继续下一条）`, {
+            index, total
+          });
+          logStep(`第 ${index + 1}/${total} 条属内容问题，保留页面并跳过：${signal.reason || ''}`);
+          await sleep(1200);
           continue;
         }
 
@@ -2817,8 +2868,11 @@
               ok: false,
               reason: error.message,
               issues: Array.isArray(error.issues) ? error.issues : [],
-              // 裂变链接一次会开十几二十个发布页，失败页不能全留着
-              variant: runtime.mode === 'variant'
+              variant: runtime.mode === 'variant',
+              // 类目这类内容问题：脚本改不了，页面留着给人工改完手动发布。
+              // 后台会控量（最多留几张），超了自动关最早的
+              holdTab: runtime.mode === 'variant' && Boolean(error.contentIssue),
+              contentIssue: Boolean(error.contentIssue)
             });
           } catch {
             /* 忽略 */
@@ -2851,7 +2905,8 @@
         ok: Boolean(message.ok),
         filled: Boolean(message.filled),
         reason: message.reason || '',
-        issues: Array.isArray(message.issues) ? message.issues : []
+        issues: Array.isArray(message.issues) ? message.issues : [],
+        contentIssue: Boolean(message.contentIssue)
       };
       if (runtime.pendingSignal) runtime.pendingSignal(payload);
       else if (runtime.running) runtime.earlySignal = payload;
