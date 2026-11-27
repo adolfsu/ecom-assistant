@@ -40,10 +40,12 @@ export const KEYS = {
   // 商品体检：预设长期保存，最近一次导入的表留在本机，重开面板不用再拖
   diagnosePreset: 'diagnosePreset',
   diagnoseTable: 'diagnoseTable',
+  // 罗盘一键导出：要勾哪些列、统计周期，长期保存
+  compassPreset: 'compassExportPreset',
 };
 
 /** 清理数据时只动这些前缀，绝不 unshift 整个 storage.local */
-export const OWNED_PREFIXES = ['ui.', 'doudianBatch', 'similar', 'skuFillRun', 'variant', 'diagnose', 'tasks'];
+export const OWNED_PREFIXES = ['ui.', 'doudianBatch', 'similar', 'skuFillRun', 'variant', 'diagnose', 'compass', 'tasks'];
 
 const local = () => chrome.storage.local;
 

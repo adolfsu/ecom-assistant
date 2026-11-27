@@ -27,6 +27,10 @@ export const MSG = {
   VARIANT_RUN: 'VARIANT_RUN',
   VARIANT_STOP: 'VARIANT_STOP',
   VARIANT_QUICK_CHECK: 'VARIANT_QUICK_CHECK',
+  // 罗盘一键导出（compass.js，只在 compass.jinritemai.com 注入）
+  COMPASS_PING: 'COMPASS_PING',
+  COMPASS_SCAN: 'COMPASS_SCAN',
+  COMPASS_EXPORT: 'COMPASS_EXPORT',
 };
 
 export class MessageError extends Error {

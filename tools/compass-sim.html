@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>罗盘导出弹窗 · 本地模拟（验证 compass.js）</title>
+<style>
+  body { font: 13px/1.6 -apple-system, "Microsoft YaHei", sans-serif; margin: 16px; color: #222; }
+  .toolbar { display: flex; gap: 8px; align-items: center; }
+  button { padding: 4px 12px; }
+  /* Auxo 的复选框：input 是 0×0，可点区域在 label 上 */
+  .auxo-checkbox-wrapper { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; }
+  .auxo-checkbox-input { position: absolute; width: 0; height: 0; opacity: 0; }
+  .auxo-checkbox { display: inline-block; width: 14px; height: 14px; border: 1px solid #bbb; border-radius: 2px; }
+  .auxo-checkbox-input:checked + .auxo-checkbox { background: #1664ff; border-color: #1664ff; }
+  .auxo-modal { position: fixed; inset: 0; display: none; background: rgba(0,0,0,.35); }
+  .auxo-modal.open { display: block; }
+  .auxo-modal-content { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 560px; max-height: 70vh; background: #fff; border-radius: 8px; display: flex; flex-direction: column; }
+  .auxo-modal-header { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid #eee; }
+  .auxo-tabs { display: flex; gap: 16px; padding: 0 16px; border-bottom: 1px solid #eee; }
+  .auxo-tabs-tab { padding: 8px 0; cursor: pointer; color: #666; }
+  .auxo-tabs-tab.is-active { color: #1664ff; border-bottom: 2px solid #1664ff; }
+  .auxo-modal-body { padding: 12px 16px; overflow: auto; flex: 1; }
+  .group { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .group[hidden] { display: none; }
+  .auxo-modal-footer { padding: 10px 16px; border-top: 1px solid #eee; text-align: right; display: flex; gap: 8px; justify-content: flex-end; }
+  /* 干扰项：筛选浮层，同样一堆复选框，但不含「导出」字样 */
+  .filter-pop { position: fixed; right: 20px; top: 80px; width: 260px; padding: 12px; background: #fff;
+    border: 1px solid #ddd; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .auxo-message { position: fixed; left: 50%; top: 24px; transform: translateX(-50%); padding: 8px 16px;
+    background: #333; color: #fff; border-radius: 4px; display: none; }
+  pre { background: #f6f6f6; padding: 10px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <button>批量操作</button>
+  <button id="export-entry">导出明细</button>
+  <button>导出记录</button>
+  <button>新建商品</button>
+</div>
+
+<div class="filter-pop" id="filter-pop">
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>全选</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>售卖中</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>已下架</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>审核中</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>服装</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>家居</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>数码</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>食品</span></label>
+  <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input"><span class="auxo-checkbox"></span><span>有库存</span></label>
+  <div style="width:100%"><button>重置</button><button>确定</button></div>
+</div>
+
+<div class="auxo-modal" id="modal">
+  <div class="auxo-modal-content">
+    <div class="auxo-modal-header">导出明细</div>
+    <div class="auxo-tabs">
+      <div class="auxo-tabs-tab is-active">基础信息</div>
+      <div class="auxo-tabs-tab">流量数据</div>
+      <div class="auxo-tabs-tab">交易数据</div>
+    </div>
+    <div class="auxo-modal-body">
+      <div class="group" data-group="0" style="margin-bottom:8px">
+        <span style="width:100%;color:#888">统计周期</span>
+        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>昨日</span></label>
+        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近7天</span></label>
+        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近30天</span></label>
+        <label class="auxo-checkbox-wrapper"><input type="radio" name="period"><span>近90天</span></label>
+      </div>
+      <div class="group" data-group="0">
+        <label class="auxo-checkbox-wrapper"><input type="checkbox" class="auxo-checkbox-input" value="全选"><span class="auxo-checkbox"></span><span>全选</span></label>
+      </div>
+      <div class="group" data-group="0"></div>
+      <div class="group" data-group="1" hidden></div>
+      <div class="group" data-group="2" hidden></div>
+    </div>
+    <div class="auxo-modal-footer">
+      <button>取消</button>
+      <button id="confirm">确定导出</button>
+    </div>
+  </div>
+</div>
+
+<div class="auxo-message" id="toast">导出任务已提交，请到下载中心查看</div>
+<pre id="result">runtime…</pre>
+
+<script>
+/* 26 个真实列名，按罗盘的三组摊开 */
+const GROUPS = [
+  ['统计周期', '商品名称', '商品编码', '载体', '终端类型', '品类', '自营/合作', '结算金额', '退款后用户支付金额（支付时间）', '成交金额'],
+  ['商品曝光人数', '商品点击人数', '成交人数', '商品曝光次数', '商品点击次数', '曝光点击率（人数）'],
+  ['用户支付金额', '投放消耗（店铺被投）', '投放费比（剔除退款、店铺被投）', '投放消耗（推商品）', '退款金额（支付时间）',
+   '净成交金额', '曝光支付率（人数）', '成交订单数', '点击支付率（人数）', '上架时间'],
+];
+
+const modal = document.getElementById('modal');
+const tabs = [...document.querySelectorAll('.auxo-tabs-tab')];
+const groups = [...document.querySelectorAll('.group[data-group]')];
+
+/* 造列：基础组第一格是「全选」，后面才是列 */
+GROUPS.forEach((labels, index) => {
+  const box = groups.find(node => Number(node.dataset.group) === index);
+  for (const label of labels) {
+    const wrap = document.createElement('label');
+    wrap.className = 'auxo-checkbox-wrapper';
+    wrap.innerHTML = `<input type="checkbox" class="auxo-checkbox-input" value="${label}">`
+      + '<span class="auxo-checkbox"></span><span>' + label + '</span>';
+    box.append(wrap);
+  }
+});
+
+tabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => {
+    tabs.forEach(node => node.classList.remove('is-active'));
+    tab.classList.add('is-active');
+    groups.forEach(node => { node.hidden = Number(node.dataset.group) !== index; });
+  });
+});
+
+document.getElementById('export-entry').addEventListener('click', () => modal.classList.add('open'));
+document.getElementById('confirm').addEventListener('click', () => {
+  modal.classList.remove('open');
+  document.getElementById('toast').style.display = 'block';
+});
+
+/* chrome 替身：compass.js 只用到 getManifest 与 onMessage */
+window.chrome = {
+  runtime: {
+    getManifest: () => ({ version: '2.3.0' }),
+    onMessage: { addListener: fn => { window.__listener = fn; } },
+  },
+};
+</script>
+
+<script src="../compass.js"></script>
+
+<script>
+const send = (type, payload) => new Promise(resolve => {
+  window.__listener(Object.assign({ type }, payload), null, resolve);
+});
+
+const DEFAULT_COLUMNS = ['商品编码', '商品名称', '上架时间', '商品曝光人数', '商品点击人数',
+  '成交人数', '成交订单数', '成交金额', '曝光点击率（人数）', '曝光支付率（人数）'];
+
+function readAll() {
+  const out = [];
+  groups.forEach((group, index) => {
+    const wasHidden = group.hidden;
+    group.hidden = false;
+    for (const input of group.querySelectorAll('input[type="checkbox"]')) {
+      if (input.value === '全选') continue;
+      out.push((input.checked ? '[x] ' : '[ ] ') + input.value);
+    }
+    group.hidden = wasHidden;
+  });
+  return out;
+}
+
+(async () => {
+  const lines = [];
+
+  async function scenario(name, preset) {
+    lines.push(`\n## ${name}`);
+    const result = await send('COMPASS_EXPORT', { preset });
+    lines.push(`ok=${result.ok} on=${result.columns && result.columns.on} off=${result.columns && result.columns.off} `
+      + `missing=${JSON.stringify((result.columns && result.columns.missing) || [])} failed=${JSON.stringify(result.failed || [])}`);
+    if (!result.ok) lines.push('错误：' + result.error);
+    lines.push('周期：' + (result.periodNote || '（未处理）'));
+    lines.push('提示：' + (result.toast || '（没等到）'));
+    lines.push('日志：' + (result.logs || []).join(' / '));
+    const checked = readAll().filter(line => line.startsWith('[x]')).map(line => line.slice(4));
+    lines.push(`实际勾选 ${checked.length}：` + checked.join('、'));
+    return result;
+  }
+
+  try {
+    const scan = await send('COMPASS_SCAN');
+    lines.push(`SCAN ok=${scan.ok} 列数=${(scan.items || []).length} 分组=${scan.tabCount}`);
+    if (!scan.ok) lines.push('SCAN 错误：' + scan.error);
+
+    await scenario('A 默认 10 列（严格）', { columns: DEFAULT_COLUMNS, period: '近30天', strict: true });
+
+    await scenario('B 只给商品编码 → 自动补 5 个必需列', { columns: ['商品编码'], strict: true });
+
+    // C：先手动多勾一列，验证宽松模式不会把它取消
+    const extra = [...document.querySelectorAll('input[type="checkbox"]')]
+      .find(input => input.value === '投放消耗（推商品）');
+    if (extra) extra.click();
+    await scenario('C 宽松模式保留页面上多勾的那列', { columns: ['商品编码'], strict: false });
+  } catch (error) {
+    lines.push('抛错：' + error.message);
+  }
+
+  lines.push('\n弹窗是否已关闭：' + (!modal.classList.contains('open')));
+  document.getElementById('result').textContent = lines.join('\n');
+  document.title = 'done';
+})();
+</script>
+</body>
+</html>
