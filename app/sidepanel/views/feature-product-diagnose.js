@@ -805,7 +805,10 @@ export async function render(ctx, feature) {
     });
     showRows();
     return h('section', { class: 'card diagnose-group', 'aria-label': label }, [
-      h('div', { class: 'row row-between' }, [fold, toggleAll]), list,
+      h('div', { class: 'row row-between' }, [fold, toggleAll]),
+      // 把判定标准写在卡片上：不然「曝光 21、点击 0」为什么算这一类，谁也看不出来
+      D.GROUP_HINTS[key] ? h('div', { class: 'setting-desc', style: 'margin:-2px 0 6px', text: D.GROUP_HINTS[key] }) : null,
+      list,
     ]);
   }
 
@@ -1127,7 +1130,7 @@ export async function render(ctx, feature) {
       lines.push(`已删除 ${rec.summary.deleted} 条：罗盘还有数据，商品管理里已经找不到`
         + `${gone ? `（已剔除 ${gone} 条，还剩 ${rec.deleted.length} 条）` : ''}。`);
     }
-    if (rec.summary.noData) lines.push(`无数据 ${rec.summary.noData} 条：名单里有、报表里完全没有，已补进「无数据链接」。`);
+    if (rec.summary.noData) lines.push(`从名单补入 ${rec.summary.noData} 条：罗盘报表里完全没有，已并入「无数据链接」。`);
     if (rec.summary.tooNew) lines.push(`上架未满 ${state.preset.minAgeDays} 天 ${rec.summary.tooNew} 条：本来就被上架条件筛掉，不算异常。`);
     if (rec.summary.unknown) lines.push(`上架时间没读到 ${rec.summary.unknown} 条：分不清是不是被筛掉，留在这里人工确认。`);
     if (rec.summary.skippedWord) lines.push(`按排除词跳过 ${rec.summary.skippedWord} 条。`);
@@ -1214,7 +1217,7 @@ export async function render(ctx, feature) {
 
     return h('div', {}, [
       sectionTitle(`商品分类（${summary.total} 条）`,
-        `按成交漏斗分四类：无数据 → 无流量 → 无成交 → 正常。成交 ≥ ${state.preset.minOrders} 单为达标；点击门槛 ${state.preset.minClicks} 人。点击商品 ID 可在罗盘核实。`),
+        `按成交漏斗分四类：无数据 → 无流量 → 无成交 → 正常。无数据＝点击和成交都是 0（不看曝光多少）；成交 ≥ ${state.preset.minOrders} 单为达标，点击门槛 ${state.preset.minClicks} 人。点击商品 ID 可在罗盘核实。`),
       notes.length ? h('div', { class: 'setting-desc', text: notes.join('。') }) : null,
       resultStatus,
       rosterCard(),
