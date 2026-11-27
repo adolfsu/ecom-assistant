@@ -8,7 +8,7 @@
  * 列表页走 runVariants()，发布页由 SIMILAR_PUBLISH.variant 触发 applyVariant()。
  */
 (() => {
-  const VERSION = '0.9.11';
+  const VERSION = '0.9.12';
   if (window.__doudianSimilar) return;
   window.__doudianSimilar = VERSION;
 

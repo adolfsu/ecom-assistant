@@ -722,3 +722,62 @@ const found = text.match(/[^\s/\\]+\.(?:jpe?g|png|webp|gif|bmp)/i);  // 旧
 `tests/check-publish.js` 扩到 38 项（类目判定 4 项、结构 6 项、后台控量 5 项）。
 
 版本 2.1.10 / 页面脚本 0.9.11（需刷新扩展 + F5）。
+
+## 二十二、2.1.11：切到后台还能不能跑
+
+用户问：「跑的时候我能不能切到别的窗口、甚至浏览器里别的标签页操作？」
+
+结论：**能跑，但有三件事要知道**，其中一件是真缺陷，已修。
+
+### 1. 真缺陷：SKU 填充的 `settle()` 只等帧，切后台会挂住（已修）
+
+```js
+const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+```
+
+浏览器对**隐藏页面**会暂停 `requestAnimationFrame`。标签一被切到后台，这个 Promise
+就永远不会 resolve —— `setText()` 里的 `await settle()` 卡住，整批导入停在那儿，
+看起来像「插件卡死了」。
+
+改成和定时器竞速：
+
+```js
+const settle = () => new Promise(resolve => {
+  let done = false;
+  const finish = () => { if (done) return; done = true; resolve(); };
+  requestAnimationFrame(() => requestAnimationFrame(finish));   // 前台：两帧后立刻走
+  setTimeout(finish, 400);                                      // 后台：帧不来，400ms 后走
+});
+```
+
+`similar.js`（旧链上新 / 裂变链接）本来就不用 `requestAnimationFrame`，等待全靠
+`setTimeout` 轮询 + `chrome.runtime.onMessage` 回调；列表页等结果是**事件驱动**的，
+定时器节流不会让消息丢失，只会让超时兜底判得晚一点。
+
+### 2. 隐藏标签的定时器会被压到 1 秒一次
+
+前台 `setTimeout` 最小 4ms，隐藏标签是 1000ms，所以每一步的等待都会变粗：
+原本 350~800ms 的轮询统一变成 1s。功能不受影响，整批会慢一些
+（一条 10~20 秒的流程大概多两三秒）。
+
+隐藏超过 5 分钟后浏览器还会进一步限速（约每分钟一次），这时 `waitFor` 的超时判断会
+不可靠。所以别把浏览器最小化扔在一边跑十几分钟，**留一点可见或并排放着**最稳。
+
+### 3. 每条新发布会把浏览器拉回前台
+
+发布页是 `chrome.tabs.create({ active: true })` 开的（平台自己的 `window.open` 会被拦），
+所以每条开始时浏览器窗口会跳到最前。这是目前唯一无法避免的干扰——
+它不影响脚本，但会打断你正在别的窗口做的事。
+
+如果确实需要「完全不打扰」，可以加一个「后台开页」开关（`active: false`），
+代价是后台页面的加载与平台校验行为要重新实测一轮。目前没加。
+
+### 另外两条硬约束
+
+- **别关列表页那个标签**：队列跑在列表页，关掉等于停批。
+- **别手动去点抖店后台的同一个列表页**：脚本正在上面做搜索与点击，两边会抢。
+
+新增 `tests/check-background-tab.js`（8 项）：`settle` 必须有定时器兜底、
+`similar.js` 不许出现 `requestAnimationFrame`、等结果必须是事件驱动。
+
+版本 2.1.11 / 页面脚本 0.9.12（需刷新扩展 + F5）。

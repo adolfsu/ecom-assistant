@@ -1,5 +1,5 @@
 (() => {
-  const scriptVersion = '0.9.11';
+  const scriptVersion = '0.9.12';
   if (window.__doudianSheetFillVersion === scriptVersion) return;
   window.__doudianSheetFillVersion = scriptVersion;
 
@@ -15,7 +15,21 @@
   let toastTimer = null;
 
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  /**
+   * 等两帧，让组件把刚写进去的值渲染出来。
+   * 标签页切到后台时浏览器会暂停 requestAnimationFrame，只等帧就会一直挂着不动，
+   * 所以和 setTimeout 竞速：谁先到算谁。后台标签的定时器最慢 1 秒一次，够用了。
+   */
+  const settle = () => new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+    setTimeout(finish, 400);
+  });
 
   function visible(element) {
     const style = getComputedStyle(element);
