@@ -371,10 +371,12 @@ export function normalizePreset(preset) {
 
 /**
  * 四类的顺序就是结果页的分组顺序，也是最该看的顺序：
- * 没数据 → 没流量 → 没成交 → 正常。按成交漏斗走，不留「均低于标准」这种含糊说法。
+ * 没数据 → 没流量 → 没成交 → 正常。
  *
- * 「没数据」= 周期内点击和成交都是 0，不看曝光多少：曝光 300 却一个点击都没有，
- * 和曝光 1 个的链接一样该换新。曝光不为零但有点击才算「没流量」那一档。
+ * 判定就是「点击标准 × 成交标准」的四种组合，两个标准都真正参与：
+ *   都低于门槛 → 无数据；点击低、成交达标 → 无流量；
+ *   点击达标、成交低 → 无成交；都达标 → 正常。
+ * 所以改标准会同时改变分类，而不是只影响某一档的边界。
  */
 export const GROUP_LABELS = {
   noData: '无数据链接',
@@ -384,10 +386,10 @@ export const GROUP_LABELS = {
 };
 
 export const GROUP_HINTS = {
-  noData: '周期内点击和成交都是 0（曝光再少也算没动静）',
-  noTraffic: '有点击，但点击低于门槛',
-  noOrder: '点击够了，成交低于门槛',
-  normal: '成交达到门槛',
+  noData: '点击和成交都低于门槛',
+  noTraffic: '点击低于门槛，成交达到门槛',
+  noOrder: '点击达到门槛，成交低于门槛',
+  normal: '点击和成交都达到门槛',
 };
 
 /**
@@ -410,22 +412,23 @@ export function diagnose(rawRecords, preset, today) {
     }
     if (settings.excludeWords.some(word => record.name.includes(word))) { summary.skippedWord++; continue; }
 
+    // 四类就是「点击标准 × 成交标准」的四种组合，两个标准都参与判定：
+    //   都低于 → 无数据（两头都没起来，换新链接）
+    //   点击低、成交达标 → 无流量（能转化，缺的是量）
+    //   点击达标、成交低 → 无成交（有量，不转化）
+    //   都达标 → 正常
     const lowClicks = record.clicks < settings.minClicks;
     const lowOrders = record.orders < settings.minOrders;
-    // 「没数据」按动静判，不按曝光判：没人点、也没人买，这条链接就是没跑起来。
-    // 罗盘只列有曝光的商品，所以曝光 1 和 300 在这里是同一件事 ——
-    // 曝光多一点但一个点击都没有，说明给了量也没人理，处理方式同样是换新链接。
-    const silent = record.clicks === 0 && record.orders === 0;
     let key;
-    if (silent) key = 'noData';
-    else if (!lowOrders) key = 'normal';
+    if (!lowClicks && !lowOrders) key = 'normal';
+    else if (!lowOrders) key = 'noTraffic';
     else if (!lowClicks) key = 'noOrder';
-    else key = 'noTraffic';
+    else key = 'noData';
 
     const basis = `点击 ${record.clicks} ${lowClicks ? '<' : '≥'} ${settings.minClicks}，成交 ${record.orders} ${lowOrders ? '<' : '≥'} ${settings.minOrders}`;
     record.group = key;
     record.verdict = GROUP_LABELS[key];
-    record.watch = silent ? `点击 0、成交 0（曝光 ${record.exposure} 人）；${basis}` : basis;
+    record.watch = basis;
     groups[key].push(record);
     summary.total++;
   }

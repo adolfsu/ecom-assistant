@@ -806,8 +806,11 @@ export async function render(ctx, feature) {
     showRows();
     return h('section', { class: 'card diagnose-group', 'aria-label': label }, [
       h('div', { class: 'row row-between' }, [fold, toggleAll]),
-      // 把判定标准写在卡片上：不然「曝光 21、点击 0」为什么算这一类，谁也看不出来
-      D.GROUP_HINTS[key] ? h('div', { class: 'setting-desc', style: 'margin:-2px 0 6px', text: D.GROUP_HINTS[key] }) : null,
+      // 把判定标准写在卡片上，带上当前门槛值：改标准时能立刻看出这一档为什么变了
+      D.GROUP_HINTS[key]
+        ? h('div', { class: 'setting-desc', style: 'margin:-2px 0 6px',
+          text: `${D.GROUP_HINTS[key]}（点击 ${state.preset.minClicks} 人、成交 ${state.preset.minOrders} 单）` })
+        : null,
       list,
     ]);
   }
@@ -1217,7 +1220,7 @@ export async function render(ctx, feature) {
 
     return h('div', {}, [
       sectionTitle(`商品分类（${summary.total} 条）`,
-        `按成交漏斗分四类：无数据 → 无流量 → 无成交 → 正常。无数据＝点击和成交都是 0（不看曝光多少）；成交 ≥ ${state.preset.minOrders} 单为达标，点击门槛 ${state.preset.minClicks} 人。点击商品 ID 可在罗盘核实。`),
+        `按「点击标准 × 成交标准」分四类：都低于门槛 → 无数据；点击低、成交达标 → 无流量；点击达标、成交低 → 无成交；都达标 → 正常。当前门槛：点击 ${state.preset.minClicks} 人、成交 ${state.preset.minOrders} 单，等于门槛算达标。点击商品 ID 可在罗盘核实。`),
       notes.length ? h('div', { class: 'setting-desc', text: notes.join('。') }) : null,
       resultStatus,
       rosterCard(),
