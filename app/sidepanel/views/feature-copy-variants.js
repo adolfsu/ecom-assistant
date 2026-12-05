@@ -1,50 +1,32 @@
-/*
- * 裂变链接（抖店）—— 2.0 侧边栏版四步向导。
- *
- * 场景：同一个源商品，连续复制 N 个相似品，每条换一个标题和一张主图。
- * 与「旧链上新」的差别是：
- *   - 源商品只搜索一次（搜索串位的风险只出现一次，单条也更快）；
- *   - 每条的数据不是商品 ID，而是「标题 + 素材库图片名」。
- *
- * 2.1.1 起先只做到「填商品标题 + 导购短标题 + 换主图」，PUBLISH_ENABLED = false 时不点发布，
- * 页面留着给人核对；2.1.8 实测通过后打开开关，复用已经跑通的发布、关页流程。
- *
- * 执行体仍在 similar.js（VARIANT_RUN），进度和结果写 storage，所以关掉面板不影响队列。
- */
+/* 裂变链接侧栏：准备一批素材，核对配对和目标页，再查看逐条执行结果。 */
 
-import { h, clear } from '../../shared/dom.js';
+import { h, clear, debounce } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
 import { KEYS, read, writeMany, readMany, onChange } from '../../shared/storage.js';
 import { parseIds } from '../../shared/ids.js';
 import { columnValues } from '../../shared/sku.js';
 import { parseTitles, pickImageNames, buildVariants } from '../../shared/images.js';
-import { shortTitleOf, textWidth } from '../../shared/titles.js';
+import { shortTitleOf } from '../../shared/titles.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
 import { variantFailure, variantRunText } from '../../shared/run-format.js';
 import { recordRun, runStatus } from '../../shared/tasks.js';
 import { MSG, toTab } from '../../../core/message-bus.js';
 import { resolveTargetTab, ensureScript, isDouyinUrl } from '../../../core/page-bridge.js';
 import { detectPlatform } from '../../../core/platform-detector.js';
-import { stepper, wizardFoot, setStatus, statusLine, kvRow, inlineEmpty, sectionTitle } from './wizard.js';
+import { PUBLISH_ENABLED } from '../../../platforms/douyin/features/copy-variants.js';
+import { wizardFoot, setStatus, statusLine } from './wizard.js';
 
-const STEP_TITLES = ['源商品', '变体列表', '任务确认', '执行与结果'];
-const PREVIEW_LIMIT = 12;
-
-/**
- * 是否点「发布商品」。
- * 2.1.1~2.1.7 只做填写（填完标题与主图就回报、页面保留给人核对），实测 3 条 / 7 条均通过；
- * 2.1.8 起接上发布：走 similar.js 里已经跑通的 publishNow()，成功后自动关页。
- * 发布页的成败都会回传，失败页在变体模式下也会关掉（一次开十几二十页，留着反而看不到重点）。
- */
-const PUBLISH_ENABLED = true;
+const PREPARE = 0;
+const REVIEW = 1;
+const RESULTS = 2;
+const PAGE_SIZE = 20;
 
 let cache = null;
-let repaint = null;
 let offChange = null;
 
 function blankState() {
   return {
-    step: 0,
+    step: PREPARE,
     sourceId: '',
     titlesText: '',
     column: '',
@@ -55,8 +37,10 @@ function blankState() {
     run: null,
     progress: null,
     debug: [],
-    diagOpen: false,
     logOpen: false,
+    successOpen: false,
+    reviewPage: 0,
+    unmatchedOpen: false,
     workbook: null,
     skuState: {},
   };
@@ -71,7 +55,7 @@ async function restore() {
   ]);
 
   const saved = data[KEYS.variantState] || {};
-  state.sourceId = String(data[KEYS.variantSource] || saved.sourceId || '');
+  state.sourceId = String(saved.sourceInput ?? data[KEYS.variantSource] ?? saved.sourceId ?? '');
   state.titlesText = String(data[KEYS.variantTitles] || saved.titlesText || '');
   state.images = Array.isArray(data[KEYS.variantImages]) ? data[KEYS.variantImages] : [];
   state.folderName = saved.folderName || '';
@@ -82,22 +66,19 @@ async function restore() {
   state.workbook = Array.isArray(data[KEYS.skuWorkbook]) ? data[KEYS.skuWorkbook] : null;
   state.skuState = data[KEYS.skuState] || {};
 
-  if (state.run && (state.run.running || (state.run.results || []).length)) state.step = 3;
-  else if (state.titlesText || state.images.length) state.step = 1;
-  else if (state.sourceId) state.step = 0;
+  if (state.run && (state.run.running || state.run.error || (state.run.results || []).length)) {
+    state.step = RESULTS;
+  }
   return state;
 }
 
 export async function render(ctx, feature) {
   if (!cache) cache = await restore();
   const state = cache;
-  const steps = feature && feature.steps && feature.steps.length
-    ? feature.steps
-    : STEP_TITLES.map(title => ({ title }));
-
-  const stepsBox = h('div', { class: 'wizard-steps' });
+  const steps = feature.steps;
+  const stepsBox = h('ol', { class: 'variant-steps', 'aria-label': '任务步骤' });
   const body = h('div', { class: 'wizard-body' });
-  const root = h('div', { class: 'wizard' }, [stepsBox, body]);
+  const root = h('div', { class: 'wizard variant-workflow' }, [stepsBox, body]);
 
   /* ---------- 数据 ---------- */
 
@@ -130,6 +111,7 @@ export async function render(ctx, feature) {
           folderName: state.folderName,
           column: state.column,
           sourceId: sourceId(),
+          sourceInput: state.sourceId,
           titlesText: state.titlesText,
         },
       });
@@ -162,392 +144,343 @@ export async function render(ctx, feature) {
     }).catch(() => {});
   }
 
-  /* ---------- 第 1 步：源商品 ---------- */
+  function targetStatus(tab) {
+    if (!tab || !isDouyinUrl(tab.url)) {
+      return { ready: false, text: '切到抖店商品列表后重新检查。' };
+    }
+    const { page } = detectPlatform(tab.url);
+    if (page && page.key !== 'product-list') {
+      return { ready: false, text: `当前为「${page.name}」，请切到商品列表。` };
+    }
+    return page
+      ? { ready: true, tone: 'ok', text: '抖店 · 商品列表已就绪' }
+      : { ready: true, tone: 'warn', text: '已连接抖店。请核对当前标签页是商品列表。' };
+  }
 
-  function stepSource() {
+  function goTo(step) {
+    state.status = null;
+    state.step = step;
+    if (step === REVIEW) {
+      state.reviewPage = 0;
+      state.unmatchedOpen = false;
+    }
+    draw();
+    focusStep();
+  }
+
+  function section(content) {
+    return h('section', { class: 'variant-section' }, content);
+  }
+
+  function stepPrepare() {
+    const sourceHint = statusLine('');
+    const titleHint = statusLine('');
+    const folderHint = statusLine('');
+    const counts = h('p', { class: 'variant-input-counts', role: 'status' });
+    const saveSoon = debounce(persist, 200);
+    const nextBtn = h('button', {
+      class: 'btn btn-primary',
+      type: 'button',
+      onclick: async () => {
+        if (parseIds(state.sourceId).length !== 1 || !pair().used || state.run?.running) return;
+        await persist();
+        if (root.isConnected) goTo(REVIEW);
+      },
+      text: '核对配对',
+    });
+
+    function refresh() {
+      const ids = parseIds(state.sourceId);
+      const built = pair();
+      setStatus(sourceHint, ids.length > 1 ? '检测到多个商品 ID，请只保留一个。' : '', 'warn');
+      setStatus(titleHint, built.titleCount ? `已读取 ${built.titleCount} 条标题` : '', 'ok');
+      counts.textContent = `${built.titleCount} 条标题 · ${built.imageCount} 张图片`;
+      nextBtn.disabled = ids.length !== 1 || !built.used || Boolean(state.run?.running);
+    }
+
     const input = h('input', {
+      id: 'variant-source-id',
       class: 'input mono',
       type: 'text',
+      inputmode: 'numeric',
       spellcheck: 'false',
-      placeholder: '例如 3855988816393404893',
+      'aria-describedby': 'variant-source-hint',
+      placeholder: '输入一个商品 ID',
       oninput: event => {
         state.sourceId = event.target.value;
         refresh();
+        saveSoon();
       },
     });
     input.value = state.sourceId;
+    sourceHint.id = 'variant-source-hint';
 
-    const line = h('div', { class: 'status-line' });
-
-    function refresh() {
-      const list = parseIds(state.sourceId);
-      const ok = list.length === 1;
-      setStatus(
-        line,
-        list.length === 0
-          ? '填一个商品 ID。整批只搜索这一次，后面的变体都从它复制。'
-          : list.length === 1
-            ? '已识别 1 个商品 ID'
-            : `识别到 ${list.length} 个 ID，这里只需要一个（会用第一个：${list[0]}）`,
-        list.length === 0 ? '' : (ok ? 'ok' : 'warn')
-      );
-      nextBtn.disabled = list.length === 0;
-      nextBtn.textContent = list.length ? '下一步：填写变体' : '请先填写商品 ID';
-    }
-
-    const nextBtn = h('button', {
-      class: 'btn btn-primary',
-      onclick: async () => {
-        state.sourceId = sourceId();
-        await persist();
-        state.step = 1;
-        draw();
-      },
-    });
-
-    refresh();
-
-    return h('div', {}, [
-      h('div', { class: 'card' }, [
-        sectionTitle('源商品 ID', '这是要被复制的那个商品。整批只会搜索它一次。'),
-        input,
-        h('div', { style: 'margin-top:8px' }, [line]),
-      ]),
-
-      h('div', { class: 'notice', style: 'margin-top:12px' }, [
-        h('span', { html: icon('info') }),
-        h('div', {}, [
-          h('div', { text: '每一条都会在商品列表里点一次「发布相似品」。' }),
-          h('div', { style: 'margin-top:2px;opacity:.85' },
-            '请先把素材库里的图片按顺序准备好，并确认左侧选中了目标文件夹。'),
-        ]),
-      ]),
-
-      wizardFoot([nextBtn]),
-    ]);
-  }
-
-  /* ---------- 第 2 步：标题与图片 ---------- */
-
-  function stepVariants() {
-    /* --- 标题 --- */
     const area = h('textarea', {
+      id: 'variant-titles',
       class: 'input',
-      rows: '6',
+      rows: '4',
       spellcheck: 'false',
-      placeholder: '一行一条标题\n去水垢清洁剂 柠檬酸配方 500ml\n厨房重油污 泡沫型清洁剂 500ml',
+      'aria-describedby': 'variant-title-hint',
+      placeholder: '粘贴商品标题，一行一条',
       oninput: event => {
         state.titlesText = event.target.value;
-        scheduleRefresh();
+        state.column = '';
+        columnSelect.value = '';
+        refresh();
+        saveSoon();
       },
     });
     area.value = state.titlesText;
+    titleHint.id = 'variant-title-hint';
 
-    const titleLine = h('div', { class: 'status-line' });
-
-    /* --- 表格取列 --- */
     const { rows, header, index } = headerRow();
+    const columns = Array.from(header.entries())
+      .map(([cell, name]) => [cell, String(name ?? '').trim()])
+      .filter(([, name]) => name);
     const columnSelect = h('select', {
       class: 'input',
+      'aria-label': '从已导入的表格选择标题列',
       onchange: event => {
-        state.column = event.target.value;
-        if (state.column === '') return;
-        const values = columnValues(rows, index, state.column);
-        const list = parseTitles(values.join('\n'));
+        const column = event.target.value;
+        if (column === '') return;
+        const list = parseTitles(columnValues(rows, index, column).join('\n'));
         if (!list.length) {
-          setStatus(titleLine, '这一列没有可用内容', 'warn');
+          event.target.value = state.column;
+          setStatus(titleHint, '这一列没有可用标题。', 'warn');
           return;
         }
+        state.column = column;
         state.titlesText = list.join('\n');
         area.value = state.titlesText;
-        scheduleRefresh();
-        setStatus(titleLine, `已从该列读取 ${list.length} 条标题`, 'ok');
-        persist().catch(() => {});
+        refresh();
+        saveSoon();
       },
-    });
-    columnSelect.append(h('option', { value: '', text: '— 不读取 —' }));
-    header.forEach((name, cellIndex) => {
-      const label = String(name ?? '').trim();
-      if (!label) return;
-      columnSelect.append(h('option', { value: String(cellIndex), text: `${cellIndex + 1}. ${label}` }));
-    });
-    if (state.column) columnSelect.value = state.column;
+    }, [
+      h('option', { value: '', text: '选择已导入的表格列' }),
+      ...columns.map(([cell, name]) => h('option', { value: String(cell), text: name })),
+    ]);
+    columnSelect.value = state.column;
 
-    /* --- 图片文件夹 --- */
+    const folderName = h('span');
+    const folderBtn = h('button', {
+      class: 'btn variant-folder-btn',
+      type: 'button',
+      onclick: () => {
+        folderInput.value = '';
+        folderInput.click();
+      },
+    }, [h('span', { class: 'i', html: icon('upload'), 'aria-hidden': 'true' }), folderName]);
+    function refreshFolder() {
+      folderName.textContent = state.images.length ? '更换文件夹' : '选择文件夹';
+      setStatus(folderHint, state.images.length
+        ? `${state.folderName || '已选择文件夹'} · ${state.images.length} 张图片`
+        : state.folderName ? '此文件夹没有可用图片，请重新选择。' : '');
+    }
     const folderInput = h('input', {
       type: 'file',
       multiple: true,
       webkitdirectory: true,
-      style: 'display:none',
-      onchange: async event => {
-        const files = event.target.files;
-        const names = pickImageNames(Array.from(files || []).map(file => ({
-          name: file.name,
-          webkitRelativePath: file.webkitRelativePath,
-        })));
-        const first = files && files[0] ? String(files[0].webkitRelativePath || '') : '';
-        state.folderName = first ? first.split('/')[0] : '';
-        state.images = names;
-        await persist();
-        draw();
+      hidden: true,
+      onchange: event => {
+        const files = Array.from(event.target.files || []);
+        if (!files.length) return;
+        state.folderName = (files[0].webkitRelativePath || '').split('/')[0];
+        state.images = pickImageNames(files);
+        refreshFolder();
+        refresh();
+        saveSoon();
       },
     });
 
-    // 同一个文件夹再选一次时 change 不触发，先清空 value
-    // 属性形式各浏览器都认，property 再设一次更稳
-    try { folderInput.webkitdirectory = true; } catch { /* 忽略 */ }
-
-    const pickFolder = () => {
-      try { folderInput.value = ''; } catch { /* 忽略 */ }
-      folderInput.click();
-    };
-
-    const folderBox = h('div', {}, [
-      state.images.length
-        ? h('div', { class: 'row row-between' }, [
-          h('div', { class: 'row' }, [
-            h('span', { class: 'feature-icon', html: icon('upload') }),
-            h('div', {}, [
-              h('div', { class: 'list-item-title', text: state.folderName || '已选择文件夹' }),
-              h('div', { class: 'list-item-sub', text: `${state.images.length} 张图片` }),
-            ]),
-          ]),
-          h('button', { class: 'btn btn-sm btn-ghost', onclick: pickFolder }, ['重新选择', h('span', { html: icon('refresh') })]),
-        ])
-        : h('div', { class: 'dropzone', role: 'button', tabindex: '0', onclick: pickFolder }, [
-          h('div', { class: 'dropzone-icon', html: icon('upload') }),
-          h('div', { class: 'dropzone-title', text: '选择图片文件夹' }),
-          h('div', { class: 'dropzone-hint', text: '只读取文件名，不会上传图片。按文件名自然排序后与标题一一对应。' }),
-        ]),
-      state.images.length
-        ? h('div', { class: 'id-preview mono' }, state.images.slice(0, 8).map(name => h('div', { text: name })))
-        : null,
-      state.images.length > 8
-        ? h('div', { class: 'setting-desc', text: `… 其余 ${state.images.length - 8} 张` })
-        : null,
-    ]);
-
-    /* --- 配对结果（局部刷新，避免重绘打断输入） --- */
-    const pairBox = h('div', {});
-
-    function pairContent() {
-      const built = pair();
-      if (!built.titleCount && !built.imageCount) {
-        return [inlineEmpty('还没有数据。先粘贴标题、选择图片文件夹。')];
-      }
-      const nodes = [
-        h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, [
-          h('span', { class: 'badge', text: `标题 ${built.titleCount} 条` }),
-          h('span', { class: 'badge', text: `图片 ${built.imageCount} 张` }),
-          h('span', { class: 'badge badge-primary', text: `保留 ${built.used} 条` }),
-        ]),
-      ];
-
-      if (!built.used) {
-        nodes.push(h('div', { style: 'margin-top:8px' }, [
-          statusLine(built.titleCount ? '还没有选择图片文件夹' : '还没有标题', 'warn'),
-        ]));
-        return nodes;
-      }
-
-      const dropped = [];
-      if (built.unusedTitles.length) dropped.push(`${built.unusedTitles.length} 条标题没有对应图片`);
-      if (built.unusedImages.length) dropped.push(`${built.unusedImages.length} 张图片没有对应标题`);
-      if (dropped.length) {
-        nodes.push(h('div', { class: 'setting-desc', style: 'margin-top:8px' }, [
-          statusLine(`按数量少的为准，${dropped.join('、')}，不会执行。`, 'warn'),
-        ]));
-      }
-
-      const table = h('table', { class: 'preview-table preview-variants' }, [
-        h('thead', {}, [
-          h('tr', {}, [
-            h('th', { text: '#' }),
-            h('th', { text: '商品标题' }),
-            h('th', { text: '导购短标题' }),
-            h('th', { text: '素材库图片名' }),
-          ]),
-        ]),
-        h('tbody', {}, built.items.slice(0, PREVIEW_LIMIT).map(item => h('tr', {}, [
-          h('td', { class: 'mono', text: String(item.no) }),
-          h('td', { title: item.title, text: item.title }),
-          h('td', {
-            title: `${shortTitleOf(item.title)}（${textWidth(shortTitleOf(item.title))} 字符位，上限 24）`,
-            text: shortTitleOf(item.title),
-          }),
-          h('td', { class: 'mono', title: item.image, text: item.image }),
-        ]))),
-      ]);
-
-      nodes.push(h('div', { class: 'table-wrap', style: 'margin-top:10px' }, [table]));
-      if (built.items.length > PREVIEW_LIMIT) {
-        nodes.push(h('div', { class: 'setting-desc', style: 'margin-top:6px' },
-          `… 其余 ${built.items.length - PREVIEW_LIMIT} 条不在此列出`));
-      }
-      return nodes;
-    }
-
-    function refreshPair() {
-      clear(pairBox);
-      pairBox.append(...pairContent());
-      const built = pair();
-      setStatus(
-        titleLine,
-        built.titleCount ? `已识别 ${built.titleCount} 条标题` : '还没有标题。一行一条，粘贴即可。',
-        built.titleCount ? 'ok' : ''
-      );
-      nextBtn.disabled = built.used === 0;
-      nextBtn.textContent = built.used ? `下一步：确认 ${built.used} 条` : '标题与图片都要有';
-    }
-
-    let timer = 0;
-    function scheduleRefresh() {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        refreshPair();
-        persist().catch(() => {});
-      }, 250);
-    }
-
-    const nextBtn = h('button', {
-      class: 'btn btn-primary',
-      onclick: async () => {
-        if (!pair().used) return;
-        await persist();
-        state.step = 2;
-        draw();
-      },
-    });
-
-    refreshPair();
-
+    refresh();
+    refreshFolder();
     return h('div', {}, [
-      h('div', { class: 'card' }, [
-        sectionTitle('标题', '一行一条。粘贴表格整列，或从已导入的表格里选一列。'),
+      section([
+        h('label', { class: 'variant-label', for: 'variant-source-id', text: '源商品 ID' }),
+        input,
+        sourceHint,
+      ]),
+      section([
+        h('label', { class: 'variant-label', for: 'variant-titles', text: '商品标题' }),
         area,
-        h('div', { style: 'margin-top:8px' }, [titleLine]),
-        h('div', { class: 'setting-desc', style: 'margin-top:8px' },
-          '每条会同时填两个标题：商品标题写整条；导购短标题取前 24 个字符，标题里含英文或数字时取前 23 个。'),
-        h('div', { class: 'form-row', style: 'margin-top:10px' }, [
-          h('label', { class: 'form-label', text: '从表格读取' }),
-          columnSelect,
-        ]),
+        columns.length ? columnSelect : null,
+        titleHint,
       ]),
-
-      h('div', { class: 'card', style: 'margin-top:12px' }, [
-        sectionTitle('图片', '选本地文件夹，只读文件名。请与店铺素材库里的文件名保持一致。'),
-        folderBox,
+      section([
+        h('h2', { class: 'variant-label', text: '主图文件夹' }),
+        h('p', { class: 'variant-help', text: '文件名须与店铺素材库一致。按文件名中的数字顺序和标题配对。' }),
+        folderBtn,
         folderInput,
+        folderHint,
       ]),
+      wizardFoot([counts, nextBtn]),
+    ]);
+  }
 
-      h('div', { class: 'card', style: 'margin-top:12px' }, [
-        sectionTitle('配对结果', '按文件名顺序与标题一一对应，数量少的为准。'),
-        pairBox,
-      ]),
+  function reviewList(built) {
+    const pages = Math.ceil(built.used / PAGE_SIZE);
+    const rows = h('tbody');
+    const pageLabel = h('span', { role: 'status' });
+    const prev = h('button', { class: 'btn btn-sm', type: 'button', text: '上一页', onclick: () => turn(-1) });
+    const next = h('button', { class: 'btn btn-sm', type: 'button', text: '下一页', onclick: () => turn(1) });
 
-      wizardFoot([
-        h('button', { class: 'btn', onclick: () => { state.step = 0; draw(); }, text: '上一步' }),
-        nextBtn,
+    function turn(direction) {
+      show(state.reviewPage + direction);
+      rows.closest('.variant-preview')?.scrollIntoView({ block: 'start' });
+    }
+
+    function detailCell(className, label, value) {
+      return h('td', { role: 'cell', class: className }, [
+        h('span', { class: 'variant-review-label', 'aria-hidden': 'true', text: label }),
+        value,
+      ]);
+    }
+
+    function show(page) {
+      state.reviewPage = page;
+      const start = page * PAGE_SIZE;
+      const items = built.items.slice(start, start + PAGE_SIZE);
+      rows.replaceChildren(...items.map(item => h('tr', { role: 'row' }, [
+        h('th', { scope: 'row', role: 'rowheader', class: 'variant-row-number', text: String(item.no) }),
+        h('td', { role: 'cell', class: 'variant-review-title', text: item.title }),
+        detailCell('variant-review-image', '主图', item.image),
+        detailCell('variant-review-short', '短标题', shortTitleOf(item.title)),
+      ])));
+      pageLabel.textContent = `${start + 1}–${start + items.length} / ${built.used} 条`;
+      prev.disabled = page === 0;
+      next.disabled = page >= pages - 1;
+      if (document.activeElement === prev && prev.disabled) next.focus();
+      if (document.activeElement === next && next.disabled) prev.focus();
+    }
+
+    show(Math.max(0, Math.min(state.reviewPage, pages - 1)));
+    return h('div', { class: 'variant-preview' }, [
+      pages > 1 ? h('div', { class: 'variant-pagination' }, [prev, pageLabel, next]) : null,
+      h('table', { class: 'variant-review-table', 'aria-label': '标题与主图配对', role: 'table' }, [
+        h('thead', { role: 'rowgroup' }, [
+          h('tr', { role: 'row' }, ['序号', '商品标题', '主图文件名', '导购短标题'].map(label =>
+            h('th', { scope: 'col', role: 'columnheader', text: label }))),
+        ]),
+        rows,
       ]),
     ]);
   }
 
-  /* ---------- 第 3 步：任务确认 ---------- */
+  function unmatchedList(built) {
+    const groups = [
+      ['条标题未配对', built.unusedTitles],
+      ['张图片未配对', built.unusedImages],
+    ].filter(([, items]) => items.length);
+    if (!groups.length) return null;
+    const list = h('div', { class: 'variant-unmatched-list' });
+    return h('details', {
+      class: 'variant-disclosure variant-unmatched',
+      open: state.unmatchedOpen,
+      ontoggle: event => {
+        state.unmatchedOpen = event.currentTarget.open;
+        if (!state.unmatchedOpen || list.firstChild) return;
+        list.append(...groups.map(([label, items]) => h('div', {}, [
+          h('h3', { text: `${items.length} ${label}` }),
+          h('ul', {}, items.map(item => h('li', { text: item }))),
+        ])));
+      },
+    }, [
+      h('summary', { text: groups.map(([label, items]) => `${items.length} ${label}`).join(' · ') + '，本次跳过' }),
+      list,
+    ]);
+  }
 
   function stepConfirm() {
     const built = pair();
     const id = sourceId();
-    const target = ctx.target || {};
-    const detected = target.url ? detectPlatform(target.url) : {};
-    const onList = Boolean(target.url) && isDouyinUrl(target.url)
-      && (!detected.page || detected.page.key === 'product-list');
-
-    const status = statusLine('', '');
+    const targetHint = statusLine('正在检查目标页…');
+    let confirmedTab = null;
 
     const startBtn = h('button', {
       class: 'btn btn-primary',
-      disabled: state.starting || !built.used || !id,
-      onclick: () => startRun(),
-    }, [PUBLISH_ENABLED ? '开始并发布' : '开始填写', h('span', { html: icon('play') })]);
+      type: 'button',
+      disabled: true,
+      onclick: () => startRun(confirmedTab),
+      text: state.starting ? '正在启动…' : PUBLISH_ENABLED ? `发布 ${built.used} 条相似品` : `填写 ${built.used} 条变体`,
+    });
+    const checkBtn = h('button', {
+      class: 'btn btn-icon',
+      type: 'button',
+      title: '重新检查目标页',
+      'aria-label': '重新检查目标页',
+      html: icon('refresh'),
+      onclick: checkTarget,
+    });
 
+    async function checkTarget() {
+      confirmedTab = null;
+      startBtn.disabled = true;
+      checkBtn.disabled = true;
+      setStatus(targetHint, '正在检查目标页…');
+      try {
+        const tab = await resolveTargetTab();
+        const result = targetStatus(tab);
+        setStatus(targetHint, result.text, result.tone || 'warn');
+        if (result.ready) {
+          confirmedTab = tab;
+          startBtn.disabled = state.starting || !id || !built.used || Boolean(state.run?.running);
+        }
+      } catch {
+        setStatus(targetHint, '无法检查目标页，请重试。', 'error');
+      } finally {
+        checkBtn.disabled = state.starting;
+      }
+    }
+
+    if (!state.starting) void checkTarget();
     return h('div', {}, [
-      h('div', { class: 'card' }, [
-        kvRow('源商品 ID', id || '（未填写）'),
-        kvRow('变体条数', `${built.used} 条`),
-        kvRow('标题 / 图片', `${built.titleCount} / ${built.imageCount}`),
-        kvRow('本次动作', PUBLISH_ENABLED ? '填商品标题 + 短标题 + 换主图 + 发布' : '填商品标题 + 短标题 + 换主图，不点发布'),
-        built.unusedTitles.length || built.unusedImages.length
-          ? kvRow('不执行', [
-            built.unusedTitles.length ? `${built.unusedTitles.length} 条标题` : '',
-            built.unusedImages.length ? `${built.unusedImages.length} 张图片` : '',
-          ].filter(Boolean).join('、'))
-          : null,
+      section([
+        h('div', { class: 'variant-target' }, [targetHint, checkBtn]),
+        h('h2', { class: 'variant-review-heading', text: `${built.used} 条${PUBLISH_ENABLED ? '待发布' : '待填写'}` }),
+        h('p', { class: 'variant-source' }, ['源商品 ', h('span', { class: 'mono', text: id })]),
+        h('p', { class: 'variant-help', text: PUBLISH_ENABLED
+          ? '将逐条填写商品标题、导购短标题和主图，然后自动发布。'
+          : '只填写商品标题、导购短标题和主图，发布页会保留供核对。' }),
+        unmatchedList(built),
+        state.status ? statusLine(state.status.text, state.status.tone) : null,
       ]),
-
-      h('div', { class: 'card', style: 'margin-top:12px' }, [
-        h('div', { class: 'row row-between' }, [
-          h('div', { class: 'row' }, [
-            h('span', { class: 'feature-icon', html: icon(target.platform ? target.platform.icon : 'info') }),
-            h('div', {}, [
-              h('div', { class: 'list-item-title', text: target.platform ? target.platform.name : '未识别平台' }),
-              h('div', { class: 'list-item-sub', text: target.page ? target.page.name : '请切到商品列表页' }),
-            ]),
-          ]),
-          h('button', { class: 'btn btn-sm btn-ghost', onclick: () => ctx.refresh() }, ['刷新', h('span', { html: icon('refresh') })]),
-        ]),
-        kvRow('当前页面', onList ? '商品列表，可以开始' : '不是商品列表页', h('span', {
-          class: `badge ${onList ? 'badge-success' : 'badge-warn'}`.trim(),
-          text: onList ? '已就绪' : '请先切换',
-        })),
+      section([
+        h('h2', { class: 'variant-label', text: '配对清单' }),
+        reviewList(built),
       ]),
-
-      h('div', { style: 'margin-top:12px' }, [status]),
-
-      h('div', { class: 'notice', style: 'margin-top:12px' }, [
-        h('span', { html: icon('info') }),
-        h('div', {}, [
-          PUBLISH_ENABLED
-            ? h('div', { text: `开始后会连续打开 ${built.used} 个发布页，每条填两个标题、换主图后自动发布。` })
-            : h('div', { text: `开始后会连续打开 ${built.used} 个发布页，每条填好商品标题、导购短标题和主图，然后停在那里不发布。` }),
-          h('div', { style: 'margin-top:2px;opacity:.85' },
-            PUBLISH_ENABLED
-              ? '可以关掉这个面板，队列在列表页继续跑。期间不要操作列表页，也不要手动关闭新开的标签页。'
-              : '填完的页面会保留，方便你逐条核对标题和主图；核对完手动关闭即可。第一次验证建议先只留 3 条标题试跑。'),
-        ]),
-      ]),
-
       wizardFoot([
-        h('button', { class: 'btn', disabled: state.starting, onclick: () => { state.step = 1; draw(); }, text: '上一步' }),
+        h('button', { class: 'btn', type: 'button', disabled: state.starting, onclick: () => goTo(PREPARE), text: '返回修改' }),
         startBtn,
       ]),
     ]);
   }
 
-  /* ---------- 第 4 步：执行与结果 ---------- */
-
-  async function startRun() {
+  async function startRun(confirmedTab) {
+    if (state.starting || state.run?.running || !confirmedTab) return;
     const built = pair();
-    const id = sourceId();
-    if (!id || !built.used) {
-      state.status = { text: '源商品 ID 或变体数据不完整', tone: 'warn' };
-      state.step = built.used ? 0 : 1;
-      draw();
+    const ids = parseIds(state.sourceId);
+    if (ids.length !== 1 || !built.used) {
+      goTo(PREPARE);
       return;
     }
 
+    const [id] = ids;
+    const previousRun = state.run;
     state.starting = true;
-    state.status = { text: '正在连接商品列表页…', tone: '' };
+    state.status = { text: '正在连接商品列表页…' };
     draw();
 
     try {
       const tab = await resolveTargetTab();
-      if (!tab) throw new Error('没有可用的标签页，请先打开抖店「商品列表」页。');
-      if (!isDouyinUrl(tab.url)) {
-        throw new Error(`当前标签页不是抖店后台（${tab.title || tab.url || '未知页面'}），请先切到「商品列表」页。`);
+      if (!targetStatus(tab).ready || tab.id !== confirmedTab.id || tab.url !== confirmedTab.url) {
+        throw new Error('目标页已变化，请核对后再开始。');
       }
-      const detected = detectPlatform(tab.url);
-      if (detected.page && detected.page.key !== 'product-list') {
-        throw new Error(`当前页面是「${detected.page.name}」，请先切回「商品列表」页再开始。`);
+      const activeRun = await read(KEYS.variantRun);
+      if (activeRun?.running || state.run?.running) {
+        state.run = activeRun?.running ? activeRun : state.run;
+        state.step = RESULTS;
+        state.status = null;
+        return;
       }
 
       await ensureScript(tab.id, { ping: MSG.SIMILAR_PING, file: 'similar.js' });
@@ -555,244 +488,159 @@ export async function render(ctx, feature) {
         type: MSG.VARIANT_RUN,
         sourceId: id,
         publish: PUBLISH_ENABLED,
-        items: built.items.map(item => ({ no: item.no, title: item.title, image: item.image })),
-      }, 20000);
-      if (result && result.error) throw new Error(result.error);
-
-      await persist();
-      // 页面已确认启动，先用乐观快照占位；真实进度由 storage 覆盖
-      state.run = {
-        running: true,
-        runId: Date.now(),
-        sourceId: id,
-        publish: PUBLISH_ENABLED,
         items: built.items,
-        index: 0,
-        results: [],
-        at: Date.now(),
-      };
-      state.status = {
-        text: PUBLISH_ENABLED
-          ? `已开始，共 ${built.used} 条。可以关掉面板，流程会在列表页继续。`
-          : `已开始，共 ${built.used} 条。每条填完标题和主图就停下，不会发布。`,
-        tone: 'ok',
-      };
-      state.step = 3;
+      }, 20000);
+      if (result?.error || !result?.started) throw new Error(result?.error || '页面没有确认启动。');
+
+      // 存储事件可能在启动回执之前到达，优先保留真实批次。
+      if (state.run === previousRun) {
+        const savedRun = await read(KEYS.variantRun).catch(() => null);
+        if (state.run === previousRun) {
+          state.run = savedRun && savedRun.runId !== previousRun?.runId
+            ? savedRun
+            : { running: true, sourceId: id, publish: PUBLISH_ENABLED, items: built.items, results: [] };
+        }
+      }
+      state.successOpen = false;
+      state.logOpen = false;
+      state.step = RESULTS;
+      state.status = null;
     } catch (error) {
       state.status = { text: `无法开始：${error.message}`, tone: 'error' };
     } finally {
       state.starting = false;
       draw();
+      if (state.step === RESULTS) focusStep();
     }
   }
 
   async function stopRun() {
     try {
       const tabId = await read(KEYS.similarListTabId);
-      if (!tabId) throw new Error('没有记录到列表页，可能已经关闭');
+      if (!tabId) throw new Error('没有记录到列表页，可能已经关闭。');
       await toTab(tabId, { type: MSG.VARIANT_STOP }, 8000);
-      state.status = { text: '已发送停止指令，当前这一条走完后就会停。', tone: 'warn' };
+      state.status = { text: '已请求停止任务。', tone: 'warn' };
     } catch (error) {
       state.status = { text: `停止失败：${error.message}`, tone: 'error' };
     }
     draw();
   }
 
-  function stepRun() {
-    const run = state.run || {};
-    const items = Array.isArray(run.items) ? run.items : [];
-    const results = Array.isArray(run.results) ? run.results : [];
-    const success = results.filter(item => item.ok).length;
-    const total = items.length;
-    const percent = total ? Math.round(results.length / total * 100) : 0;
-    // 只填模式：成功 = 已填好，没有提交
-    const filledOnly = run.publish === false;
-    const doneLabel = filledOnly ? '已填好' : '已发布';
-    const info = {
-      running: Boolean(run.running),
-      total,
-      done: results.length,
-      success,
-      failed: results.length - success,
-      percent,
-      text: state.progress?.text || '',
-    };
-    state.runningCount = info.running ? 1 : 0;
-
-    const status = statusLine(
-      state.status ? state.status.text : (info.running ? (filledOnly ? '填写中…' : '执行中…') : ''),
-      state.status ? state.status.tone : ''
-    );
-    const bar = h('div', { class: 'progress-bar' });
-    const fill = h('div', { class: 'progress-fill' });
-    fill.style.width = `${info.percent}%`;
-    bar.append(fill);
-
-    const logBox = h('pre', { class: 'diag-box' });
-    logBox.hidden = !state.logOpen;
-    logBox.textContent = state.debug.length
-      ? state.debug.slice(-40).join('\n')
-      : `还没有运行日志。跑一次后这里会记录：搜索源商品 / 打开发布页 / 填商品标题 / 填导购短标题 / 换主图${filledOnly ? '' : ' / 发布结果'}。`;
-
-    const hasResults = results.length > 0;
-    // 类目这类「人才能改」的失败，页面留着，提醒一句怎么接着做
-    const heldCount = results.filter(item => item.contentIssue).length;
-
-    return h('div', {}, [
-      h('div', { class: 'card' }, [
-        h('div', { class: 'row row-between' }, [
-          h('div', { class: 'row' }, [
-            h('span', { class: `dot ${info.running ? 'dot-warn' : (total && info.done >= total ? 'dot-success' : '')}`.trim() }),
-            h('div', {}, [
-              h('div', { class: 'list-item-title', text: info.running ? (filledOnly ? '填写中' : '执行中') : (total ? (filledOnly ? '已填完' : '已结束') : '尚未开始') }),
-              h('div', { class: 'list-item-sub', text: total ? `${info.done} / ${total} 条已返回结果` : '等待开始' }),
-            ]),
-          ]),
-          info.running
-            ? h('button', { class: 'btn btn-sm btn-ghost', onclick: () => stopRun() }, ['停止', h('span', { html: icon('square') })])
-            : null,
-        ]),
-
-        h('div', { style: 'margin-top:10px' }, [bar]),
-        info.text
-          ? h('div', { class: 'progress-text', text: info.text })
-          : h('div', { class: 'progress-text muted', text: '进度提示会显示在这里。' }),
-      ]),
-
-      filledOnly
-        ? h('div', { class: 'notice', style: 'margin-top:12px' }, [
-          h('span', { html: icon('info') }),
-          h('div', {}, [
-            h('div', { text: '这一版只填不发布：每条填好两个标题和主图后停在那一步，页面保留。' }),
-            h('div', { style: 'margin-top:2px;opacity:.85', text: '逐条核对无误后手动点发布（或关掉页面）。等这一段验证稳了再打开自动发布。' }),
-          ]),
-        ])
-        : null,
-
-      run.error
-        ? h('div', { style: 'margin-top:12px' }, [
-          h('div', { class: 'card' }, [
-            h('div', { class: 'row' }, [
-              h('span', { html: icon('alert') }),
-              h('div', { class: 'list-item-title', text: '整批中止' }),
-            ]),
-            h('div', { class: 'setting-desc', style: 'margin-top:6px', text: run.error }),
-          ]),
-        ])
-        : null,
-
-      h('div', { style: 'margin-top:12px' }, [status]),
-
-      hasResults
-        ? h('div', { class: 'card', style: 'margin-top:12px' }, [
-          h('div', { class: 'row row-between' }, [
-            h('div', { class: 'setting-title', text: '执行结果' }),
-            h('span', { class: 'setting-desc', text: run.at ? new Date(run.at).toLocaleString('zh-CN') : '' }),
-          ]),
-          h('div', { class: 'result-summary', style: 'margin-top:8px' }, [
-            h('span', { class: 'pass', text: `${filledOnly ? '已填好' : '成功'} ${info.success}` }),
-            h('span', { class: 'muted', text: ' · ' }),
-            h('span', { class: 'fail', text: `失败 ${info.failed}` }),
-            h('span', { class: 'muted', text: ` · 共 ${total || results.length} 条` }),
-          ]),
-          heldCount
-            ? h('div', { class: 'notice', style: 'margin-top:8px' }, [
-              h('span', { html: icon('info') }),
-              h('div', {}, [
-                h('div', { text: `有 ${heldCount} 条是类目这类需要人工处理的失败，对应页面已保留。` }),
-                h('div', { style: 'margin-top:2px;opacity:.85', text: '在有问题的页面里改好类目后直接点「发布商品」即可；最多同时保留 4 个，超出的会自动关掉最早的。' }),
-              ]),
-            ])
-            : null,
-          h('div', { class: 'result-actions' }, [
-            h('button', {
-              class: 'btn btn-sm',
-              onclick: event => copyWithFeedback(event.currentTarget, variantRunText(run, false), { empty: '还没有结果可复制' }),
-            }, ['复制全部结果', h('span', { html: icon('copy') })]),
-            h('button', {
-              class: 'btn btn-sm btn-ghost',
-              onclick: event => copyWithFeedback(event.currentTarget, variantRunText(run, true), { empty: '这次没有失败项' }),
-            }, '只复制失败项'),
-          ]),
-          h('div', { class: 'result-list' }, results.map(item => h('div', {
-            class: `result-item ${item.ok ? 'is-ok' : 'is-fail'}`.trim(),
-          }, [
-            h('span', { class: `dot ${item.ok ? 'dot-success' : 'dot-error'}`.trim() }),
-            h('div', { class: 'result-main' }, [
-              h('div', { class: 'result-title' }, [
-                h('span', { text: `#${item.no || '?'}` }),
-                h('span', { class: 'truncate', text: item.title || '（无标题）' }),
-              ]),
-              h('div', { class: 'result-sub mono', text: item.image || '未配图' }),
-              item.ok && item.filled ? h('div', { class: 'result-sub', text: '已填好，未发布' }) : null,
-              item.ok ? null : h('div', { class: 'result-sub', text: variantFailure(item) }),
-              item.contentIssue
-                ? h('div', { class: 'result-sub', text: '这个页面已保留：改完类目后可直接在那页手动点发布' })
-                : null,
-            ]),
-          ]))),
-        ])
-        : h('div', { style: 'margin-top:12px' }, [
-          inlineEmpty(info.total
-            ? (run.error ? '整批没能开始或中途停住了，原因见上方。' : '已经开始，等待第一条结果返回…')
-            : '还没有开始。回到上一步确认变体列表后开始。'),
-        ]),
-
-      h('div', { class: 'tool-row' }, [
-        h('button', {
-          class: 'btn btn-sm btn-ghost',
-          onclick: () => {
-            state.logOpen = !state.logOpen;
-            logBox.hidden = !state.logOpen;
-          },
-        }, ['运行日志（卡住时看这个）', h('span', { html: icon('list') })]),
-      ]),
-      logBox,
-
-      wizardFoot([
-        h('button', {
-          class: 'btn',
-          disabled: info.running,
-          onclick: () => { state.step = 1; draw(); },
-          text: '修改列表',
-        }),
-        info.running
-          ? h('button', { class: 'btn', onclick: () => stopRun() }, ['停止任务', h('span', { html: icon('square') })])
-          : h('button', {
-            class: 'btn btn-primary',
-            onclick: () => { state.step = 2; draw(); },
-            text: '再跑一批',
-          }),
+  function resultRow(item, filledOnly) {
+    const result = item.ok
+      ? { text: filledOnly || item.filled ? '已填未发' : '已发布', tone: 'ok' }
+      : { text: item.contentIssue ? '待人工处理' : '失败', tone: 'error' };
+    return h('li', { class: 'variant-result-row' }, [
+      h('span', { class: 'variant-row-number', text: String(item.no || '–') }),
+      h('div', {}, [
+        h('div', { class: 'variant-result-title', text: item.title || '无标题' }),
+        h('div', { class: 'variant-result-image', text: item.image || '未配图' }),
+        h('span', { class: `variant-result-status is-${result.tone}`, text: result.text }),
+        !item.ok ? h('div', { class: 'variant-result-reason', text: variantFailure(item) }) : null,
       ]),
     ]);
   }
 
-  /* ---------- 绘制 ---------- */
+  function stepRun() {
+    const run = state.run || {};
+    const total = run.items?.length || 0;
+    const results = Array.isArray(run.results) ? run.results : [];
+    const success = results.filter(item => item.ok);
+    const failed = results.filter(item => !item.ok);
+    const manual = failed.filter(item => item.contentIssue);
+    const remaining = Math.max(0, total - results.length);
+    const filledOnly = run.publish === false;
+    const heading = run.running ? (filledOnly ? '正在填写' : '正在发布')
+      : run.error ? '任务中止'
+        : remaining ? '任务已结束'
+          : failed.length ? '已完成，有失败项' : '任务完成';
+    const progress = h('div', { class: 'progress-bar', role: 'progressbar', 'aria-label': '已返回结果的条数',
+      'aria-valuemin': 0, 'aria-valuemax': total || 1, 'aria-valuenow': results.length }, [
+      h('div', { class: 'progress-fill', style: `width:${total ? results.length / total * 100 : 0}%` }),
+    ]);
 
-  function draw() {
-    repaint = draw;
-    clear(stepsBox);
-    stepsBox.append(stepper({
-      steps,
-      current: state.step,
-      locked: state.starting,
-      onJump: index => {
-        if (state.starting || state.run?.running) return;
-        state.step = index;
-        draw();
-      },
-    }));
-
-    clear(body);
-    if (state.step === 0) body.append(stepSource());
-    else if (state.step === 1) body.append(stepVariants());
-    else if (state.step === 2) body.append(stepConfirm());
-    else body.append(stepRun());
+    return h('div', {}, [
+      section([
+        h('h2', { class: 'variant-review-heading', text: heading }),
+        run.sourceId ? h('p', { class: 'variant-source' }, ['源商品 ', h('span', { class: 'mono', text: run.sourceId })]) : null,
+        h('p', { class: 'variant-run-counts', role: 'status' }, [
+          h('span', { text: `${filledOnly ? '已填写' : '已发布'} ${success.length}` }),
+          h('span', { text: `失败 ${failed.length}` }),
+          remaining ? h('span', { text: `${run.running ? '等待结果' : '未返回结果'} ${remaining}` }) : null,
+        ]),
+        total ? progress : null,
+        run.running && state.progress?.text ? h('p', { class: 'variant-help', text: state.progress.text }) : null,
+        run.running ? h('p', { class: 'variant-help', text: '关闭侧栏后任务会继续。运行期间请保留商品列表和任务打开的标签页。' }) : null,
+        run.error ? statusLine(run.error, 'error') : null,
+        state.status ? statusLine(state.status.text, state.status.tone) : null,
+      ]),
+      failed.length ? section([
+        h('h2', { class: 'variant-label', text: '需要处理' }),
+        manual.length ? h('p', { class: 'variant-help', text: `${manual.length} 条需要人工处理。仍保留的发布页可在修正后手动发布，浏览器最多保留最近 4 个。` }) : null,
+        h('ul', { class: 'variant-result-list' }, [
+          ...manual.map(item => resultRow(item, filledOnly)),
+          ...failed.filter(item => !item.contentIssue).map(item => resultRow(item, filledOnly)),
+        ]),
+      ]) : null,
+      results.length ? section([
+        h('div', { class: 'variant-copy-actions' }, [
+          h('button', { class: 'btn btn-sm', id: 'variant-copy-all',
+            onclick: event => copyWithFeedback(event.currentTarget, variantRunText(run)) }, [
+            h('span', { class: 'i', html: icon('copy'), 'aria-hidden': 'true' }), '复制全部结果',
+          ]),
+          failed.length ? h('button', { class: 'btn btn-sm', id: 'variant-copy-failed',
+            onclick: event => copyWithFeedback(event.currentTarget, variantRunText(run, true)),
+            text: '复制失败项' }) : null,
+        ]),
+        success.length ? h('details', {
+          class: 'variant-disclosure',
+          open: state.successOpen,
+          ontoggle: event => { state.successOpen = event.currentTarget.open; },
+        }, [
+          h('summary', { id: 'variant-success-list', text: `${filledOnly ? '已填写' : '已发布'}清单 · ${success.length} 条` }),
+          h('ul', { class: 'variant-result-list' }, success.map(item => resultRow(item, filledOnly))),
+        ]) : null,
+      ]) : null,
+      section([
+        h('details', {
+          class: 'variant-disclosure',
+          open: state.logOpen,
+          ontoggle: event => { state.logOpen = event.currentTarget.open; },
+        }, [
+          h('summary', { id: 'variant-log', text: '运行日志' }),
+          h('pre', { class: 'diag-box', text: state.debug.slice(-40).join('\n') || '暂无运行日志。' }),
+        ]),
+      ]),
+      wizardFoot([
+        run.running
+          ? h('button', { class: 'btn', id: 'variant-stop', onclick: stopRun, text: '停止任务' })
+          : h('button', { class: 'btn btn-primary', onclick: () => goTo(PREPARE), text: '准备下一批' }),
+      ]),
+    ]);
   }
 
-  // 先认领绘制权再画第一帧：否则重新进入详情页时，这一次 draw 会被转发给
-  // 上一份已脱离文档的节点，页面就是空白（相似品页踩过同一个坑）。
-  repaint = draw;
+  function focusStep() {
+    if (!root.isConnected) return;
+    root.closest('.content')?.scrollTo(0, 0);
+    stepsBox.querySelector('[aria-current="step"]')?.focus({ preventScroll: true });
+  }
+
+  function draw() {
+    const focusedId = body.contains?.(document.activeElement) ? document.activeElement.id : '';
+    clear(stepsBox);
+    stepsBox.append(...steps.map((step, index) => h('li', {
+      class: index === state.step ? 'is-current' : index < state.step ? 'is-complete' : '',
+      'aria-current': index === state.step ? 'step' : null,
+      tabindex: index === state.step ? '-1' : null,
+    }, [
+      h('span', { class: 'variant-step-number', text: String(index + 1), 'aria-hidden': 'true' }),
+      h('span', { text: step.title }),
+    ])));
+    clear(body);
+    body.append(state.step === PREPARE ? stepPrepare() : state.step === REVIEW ? stepConfirm() : stepRun());
+    if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
+  }
+
   syncTask(state.run);
   draw();
 
@@ -810,14 +658,15 @@ export async function render(ctx, feature) {
     }
     if (changes[KEYS.variantDebug]) {
       state.debug = changes[KEYS.variantDebug].newValue || [];
-      dirty = state.logOpen;
+      dirty ||= state.logOpen;
     }
     if (!dirty) return;
     if (typeof root.isConnected === 'boolean' && !root.isConnected) {
       off();
       return;
     }
-    if (state.step === 3) draw();
+    if (state.run?.running && !state.starting) state.step = RESULTS;
+    if (state.step === RESULTS) draw();
   });
   offChange = off;
 

@@ -23,7 +23,10 @@ import { recordRun, runStatus } from '../../shared/tasks.js';
 import { MSG, toTab } from '../../../core/message-bus.js';
 import { resolveTargetTab, ensureScript, isDouyinUrl } from '../../../core/page-bridge.js';
 import { detectPlatform } from '../../../core/platform-detector.js';
-import { stepper, wizardFoot, setStatus, statusLine, kvRow, inlineEmpty, sectionTitle } from './wizard.js';
+import {
+  stepper, wizardFoot, setStatus, statusLine, kvRow, inlineEmpty, sectionTitle,
+  bindDropzone, runningBar,
+} from './wizard.js';
 
 const STEP_KEYS = ['import', 'mapping', 'preview', 'run'];
 
@@ -245,27 +248,13 @@ export async function render(ctx, feature) {
           pick();
         }
       },
-      ondragover: event => {
-        event.preventDefault();
-        zone.style.borderColor = 'var(--c-primary)';
-        zone.style.background = 'var(--c-primary-soft)';
-      },
-      ondragleave: () => {
-        zone.style.borderColor = '';
-        zone.style.background = '';
-      },
-      ondrop: event => {
-        event.preventDefault();
-        zone.style.borderColor = '';
-        zone.style.background = '';
-        loadFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
-      },
     }, [
       h('span', { class: 'dropzone-icon', html: icon('upload', 'i-lg') }),
       h('div', { class: 'dropzone-title', text: '选择或拖入商品表格（.xlsx）' }),
       h('div', { class: 'dropzone-hint', text: '表头不必在第一行，下一步可以手工指定；文件只在本机读取，不会上传。' }),
       fileInput,
     ]);
+    bindDropzone(zone, file => loadFile(file));
 
     const loaded = state.workbook
       ? h('div', { class: 'card', style: 'margin-top:12px' }, [
@@ -628,7 +617,7 @@ export async function render(ctx, feature) {
       onclick: () => startRun(),
     });
     runBtn.append(
-      h('span', { html: icon(state.running ? 'clock' : 'play') }),
+      h('span', { class: state.running ? 'spin' : null, html: icon(state.running ? 'loader' : 'play') }),
       h('span', { text: state.running ? '正在执行…' : `开始填入 ${data.records.length} 条` })
     );
 
@@ -705,6 +694,9 @@ export async function render(ctx, feature) {
         h('div', { class: 'setting-desc', style: 'margin-top:8px' },
           '执行前请先在商品页点开一个空白 SKU 的「填写并新增规格值」编辑框；执行过程中不要刷新页面。'),
       ]),
+
+      // 页面不回传逐条进度，所以执行中只放一条「不确定」进度条表示还在跑
+      state.running ? h('div', { style: 'margin-top:12px' }, [runningBar()]) : null,
 
       h('div', { style: 'margin-top:12px' }, [status]),
 

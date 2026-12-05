@@ -4,16 +4,10 @@ import { h, timeAgo } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
 import { listFeatures, getFeature } from '../../../core/feature-registry.js';
 import { listTasks } from '../../shared/tasks.js';
-import { featureCard, sectionHead, emptyState, platformName } from './components.js';
-
-const STATUS_TEXT = {
-  running: '执行中',
-  completed: '已完成',
-  completed_with_errors: '部分失败',
-  failed: '失败',
-  cancelled: '已取消',
-  interrupted: '已中断',
-};
+import {
+  featureCard, sectionHead, emptyState, platformName,
+  taskStatusBadge, activateProps, inlineProgress,
+} from './components.js';
 
 export async function render(ctx) {
   const all = listFeatures({});
@@ -96,9 +90,8 @@ export async function render(ctx) {
       sectionHead('最近使用', '按最近打开排序'),
       h('div', { class: 'card', style: 'margin-bottom:16px' }, recent.map(feature =>
         h('div', {
-          class: 'list-item',
-          style: 'cursor:pointer',
-          onclick: () => ctx.navigate(`#/feature/${encodeURIComponent(feature.featureId)}`),
+          class: 'list-item is-clickable',
+          ...activateProps(() => ctx.navigate(`#/feature/${encodeURIComponent(feature.featureId)}`)),
         }, [
           h('span', { class: 'feature-icon', style: 'width:26px;height:26px', html: icon(feature.icon) }),
           h('div', { class: 'list-item-main' }, [
@@ -118,17 +111,17 @@ export async function render(ctx) {
         const total = Number(task.progress?.total || 0);
         const done = Number(task.progress?.done || 0);
         return h('div', {
-          class: 'list-item',
-          style: 'cursor:pointer',
-          onclick: () => ctx.navigate(`#/feature/${encodeURIComponent(task.featureId)}`),
+          class: `list-item ${feature ? 'is-clickable' : ''}`.trim(),
+          ...(feature ? activateProps(() => ctx.navigate(`#/feature/${encodeURIComponent(task.featureId)}`)) : {}),
         }, [
           h('span', { class: 'feature-icon', style: 'width:26px;height:26px', html: icon(feature ? feature.icon : 'inbox') }),
           h('div', { class: 'list-item-main' }, [
             h('div', { class: 'list-item-title truncate', text: task.name || (feature ? feature.name : task.featureId) }),
             h('div', { class: 'list-item-sub truncate' },
               `${timeAgo(task.createdAt)}${total ? ` · ${done}/${total} 条` : ''}`),
+            inlineProgress(done, total, task.status === 'running'),
           ]),
-          h('span', { class: 'badge', text: STATUS_TEXT[task.status] || task.status }),
+          taskStatusBadge(task.status),
         ]);
       }))
       : emptyState('inbox', '还没有任务记录', '跑一次批量填充 SKU 或旧链上新，这里就会出现记录'),

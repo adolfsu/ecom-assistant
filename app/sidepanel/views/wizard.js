@@ -49,7 +49,43 @@ export function wizardFoot(buttons) {
  * 用纯文本节点更新，不重建 DOM，方便执行中刷新。
  */
 export function statusLine(text, tone = '') {
-  return h('div', { class: `status-line ${tone ? `is-${tone}` : ''}`.trim(), text: text || '' });
+  return h('div', {
+    class: `status-line ${tone ? `is-${tone}` : ''}`.trim(),
+    role: 'status',
+    'aria-live': 'polite',
+    text: text || '',
+  });
+}
+
+/**
+ * 给拖放区挂上拖拽交互：拖入时加 .is-dragover 高亮，放下后把第一个文件交给 onFile。
+ * 子元素在 CSS 里关掉了 pointer-events，所以 dragleave 只在真正离开拖放区时触发。
+ */
+export function bindDropzone(zone, onFile) {
+  const off = () => zone.classList.remove('is-dragover');
+  zone.addEventListener('dragenter', event => {
+    event.preventDefault();
+    zone.classList.add('is-dragover');
+  });
+  zone.addEventListener('dragover', event => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    zone.classList.add('is-dragover');
+  });
+  zone.addEventListener('dragleave', off);
+  zone.addEventListener('drop', event => {
+    event.preventDefault();
+    off();
+    onFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
+  });
+  return zone;
+}
+
+/** 没有真实百分比时的「执行中」进度条：只表示还在跑，不伪造进度 */
+export function runningBar() {
+  return h('div', { class: 'progress-bar is-indeterminate', role: 'progressbar', 'aria-label': '执行中' }, [
+    h('div', { class: 'progress-fill' }),
+  ]);
 }
 
 export function setStatus(node, text, tone = '') {

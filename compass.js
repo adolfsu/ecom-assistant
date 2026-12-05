@@ -246,15 +246,15 @@
 
   const currentDetail = () => deepestMatches([/^下载当前明细$/, /^导出当前明细$/]).find(enabled);
 
-  async function downloadCurrent(log) {
+  async function downloadCurrent(log, remember) {
     const trigger = await waitFor(() => currentDetail() || deepestMatches(DOWNLOAD_TRIGGER).find(enabled), 6000);
     if (!trigger) throw new Error('列已保存，但页面上没有可用的「下载明细」按钮');
-    if (/当前明细/.test(compact(trigger.textContent))) return submitExport(trigger, null, log);
+    if (/当前明细/.test(compact(trigger.textContent))) return submitExport(trigger, null, log, false, remember);
     hoverNode(trigger);
     log(`已悬停「${compact(trigger.textContent)}」，等下拉…`);
     const item = await waitFor(currentDetail, 1800);
     // 部分版本要点击才展开菜单，也有直接提交的按钮。入口只点击一次。
-    return item ? submitExport(item, null, log) : submitExport(trigger, null, log, true);
+    return item ? submitExport(item, null, log, false, remember) : submitExport(trigger, null, log, true, remember);
   }
 
   /* ---------------- 旧流程：导出明细弹窗里直接勾列 ---------------- */
@@ -773,7 +773,7 @@
     };
   }
 
-  async function submitExport(button, dialog, log, opensMenu = false) {
+  async function submitExport(button, dialog, log, opensMenu = false, remember) {
     const existing = new Set(Array.from(document.querySelectorAll(LAYERS)).filter(visible));
     const feedback = watchToast();
     let clickedAt = 0;
@@ -833,6 +833,7 @@
       }
       throw new Error('已点击导出入口，尚未收到提交回执。请查看罗盘下载中心，已有文件可直接导入。');
     } finally {
+      if (remember && clickedAt) remember({clickedAt,href});
       document.removeEventListener('click', captureLink, true);
       feedback.stop();
     }
@@ -897,7 +898,7 @@
     }
   }
 
-  async function runExport(preset, checkPage) {
+  async function runExport(preset, checkPage, withReceipt = false) {
     const logs = [];
     const say = text => logs.push(text);
     try {
@@ -953,20 +954,21 @@
 
       const target = livePanel(panel || dialog);
       const columns = await configureColumns(target, preset, say);
-      let toast;
+      let toast, receipt;
+      const remember = withReceipt ? value => { receipt = value; } : undefined;
       if (modern) {
         await confirmPanel(livePanel(target), say);
         if (verifyDateTab && !await waitFor(() => periodTabActive(periodTab(document, tabKey), tabKey), 4000)) {
           throw new Error(`保存列设置后罗盘未保持「${period}」，请核对页面日期`);
         }
-        toast = await downloadCurrent(say);
+        toast = await downloadCurrent(say, remember);
       } else {
         const box = livePanel(target);
         const submit = await waitFor(() => findSubmit(box), 3500);
         if (!submit) throw new Error('导出明细弹窗里没有可用的「确定导出」按钮');
-        toast = await submitExport(submit, box, say);
+        toast = await submitExport(submit, box, say, false, remember);
       }
-      return { ok: true, mode: modern ? 'columns' : 'export', columns, periodNote, downloaded: true, toast, logs };
+      return { ok: true, mode: modern ? 'columns' : 'export', columns, periodNote, downloaded: true, toast, logs, ...(receipt ? {receipt} : {}) };
     } catch (error) {
       return { ok: false, downloaded: false, error: error.message, logs };
     }
@@ -1064,7 +1066,49 @@
     return { ok: field.value === value };
   }
 
+  let pendingHealthRefresh;
+  async function healthPeriod(period) {
+    const want=periodKey(period), hit=periodOption(document,want);
+    const active=hit?.tab ? periodTabActive(hit.tab,want) : hit?.select
+      ? periodKey(hit.select.selectedOptions[0]?.textContent)===want
+      : Boolean(hit && [hit.target,hit.control,hit.target?.parentElement,hit.target?.parentElement?.parentElement].some(selected));
+    if(!active || (pendingHealthRefresh && pendingHealthRefresh.period!==period)){
+      pendingHealthRefresh?.observer.disconnect();
+      const table=[...document.querySelectorAll('table')].find(t=>t.tHead && /商品信息|商品名称/.test(t.tHead.textContent) && /成交|点击|曝光/.test(t.tHead.textContent));
+      if(!table)throw Error('找不到要核对周期的罗盘商品表');
+      const wrap=table.closest('[class*="table-wrapper" i],[class*="table-container" i]') || table.parentElement;
+      const scope=wrap.parentElement || wrap;
+      const proof={period,changed:false};
+      const observer=new MutationObserver(records=>{
+        const affectsBody=n=>n?.nodeType===1 && (n.matches('tbody') || n.querySelector('tbody'));
+        if(records.some(r=>{
+          const el=r.target.nodeType===1?r.target:r.target.parentElement;
+          return Boolean(el?.closest('tbody') && wrap.contains(el)) ||
+            (r.type==='childList' && [...r.addedNodes,...r.removedNodes].some(affectsBody));
+        })){proof.changed=true;observer.disconnect();}
+      });
+      observer.observe(scope,{childList:true,characterData:true,subtree:true});
+      proof.observer=observer;pendingHealthRefresh=proof;
+    }
+    const note=await applyPeriod(document,period,()=>{});
+    if(!note)throw Error('未确认罗盘统计周期');
+    if(pendingHealthRefresh && !await waitFor(()=>pendingHealthRefresh.changed,8000,200)) throw Error('周期已切换，但未确认商品表刷新。请刷新罗盘工作页后继续采集');
+    pendingHealthRefresh?.observer.disconnect();pendingHealthRefresh=null;
+    return {ok:true};
+  }
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (!message) return;
+    if (message.type === 'HEALTH_EXPORT_CURRENT') {
+      if (busy) { reply({ok:false,error:'罗盘正在执行其他操作'}); return; }
+      busy=true;
+      let receipt;
+      downloadCurrent(() => {},value=>{receipt=value;}).then(toast=>reply({ok:true,toast,receipt}),e=>reply({ok:false,error:e.message})).finally(()=>{busy=false;});
+      return true;
+    }
+    if (message.type === 'HEALTH_SET_PERIOD') {
+      healthPeriod(message.period).then(reply,error=>reply({ok:false,error:error.message}));
+      return true;
+    }
     if (!message || !message.type) return undefined;
     if (message.type === 'COMPASS_PING') {
       reply({ ok: true, version: VERSION });
@@ -1073,7 +1117,7 @@
     let run;
     if (message.type === 'COMPASS_SCAN') run = runScan;
     if (message.type === 'COMPASS_PROBE') run = runProbe;
-    if (message.type === 'COMPASS_EXPORT') run = () => runExport(message.preset, message.checkPage);
+    if (message.type === 'COMPASS_EXPORT') run = () => runExport(message.preset, message.checkPage, message.withReceipt===true);
     if (message.type === 'COMPASS_SEARCH_PRODUCT') run = () => searchProduct(message.id);
     if (!run) return undefined;
     if (busy) {

@@ -55,7 +55,9 @@ export async function render(ctx) {
       const ok = confirm(`将清理本扩展自己的 ${keys.length} 项数据（表格缓存、进度、日志、偏好）。\n不会影响抖店页面里的任何内容。继续？`);
       if (!ok) return;
       const count = await clearOwnedData();
-      ctx.toast(`已清理 ${count} 项数据`);
+      // 主题偏好也被清掉了，回到跟随系统（同时更新首帧主题的镜像）
+      ctx.applyTheme('system');
+      ctx.toast(`已清理 ${count} 项数据`, 'ok');
       ctx.refresh();
     },
   }, ['清理数据', h('span', { html: icon('trash') })]);
@@ -128,6 +130,11 @@ export async function render(ctx) {
     probeOut,
   ]);
 
+  // 从导航「关于」进来（#/settings/about）时，挂载后滚到版本信息
+  if (ctx.route.params && ctx.route.params.section === 'about') {
+    requestAnimationFrame(() => document.getElementById('about')?.scrollIntoView({ block: 'start' }));
+  }
+
   return h('div', {}, [
     h('div', { class: 'page-head' }, [
       h('div', { class: 'grow' }, [
@@ -154,8 +161,8 @@ export async function render(ctx) {
       ),
     ]),
 
-    h('div', { class: 'card', style: 'margin-bottom:12px' }, [
-      settingRow('版本', '当前扩展版本（读自 manifest）', h('span', { class: 'badge', text: `v${manifestVersion()}` })),
+    h('div', { class: 'card', id: 'about', style: 'margin-bottom:12px;scroll-margin-top:8px' }, [
+      settingRow('版本','当前扩展版本（读自 manifest）', h('span', { class: 'badge', text: `v${manifestVersion()}` })),
       settingRow('架构', '2.0 骨架：注册中心 + 侧边栏工作区', h('span', { class: 'badge', text: '阶段一' })),
     ]),
 

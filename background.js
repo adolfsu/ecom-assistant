@@ -8,6 +8,9 @@
  * 队列状态存 chrome.storage，弹窗关掉、后台休眠都不会中断流程。
  */
 
+import { installHealth } from './app/shared/health-worker.js';
+installHealth();
+
 const LIST_TAB_KEY = 'similarListTabId';
 const PENDING_KEY = 'similarPending';
 const ORPHAN_KEY = 'similarOrphans';

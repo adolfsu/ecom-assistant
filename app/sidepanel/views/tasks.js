@@ -9,40 +9,29 @@ import { icon } from '../../shared/icons.js';
 import { read, KEYS, onChange } from '../../shared/storage.js';
 import { clearFinishedTasks, isFinishedTask } from '../../shared/tasks.js';
 import { getFeature } from '../../../core/feature-registry.js';
-import { emptyState, platformName } from './components.js';
+import { emptyState, platformName, taskStatusBadge, activateProps, inlineProgress } from './components.js';
 
+// 侧边栏很窄，页签控制在 5 个：「已取消 / 已中断」很少见，合并为「其他」
 const FILTERS = [
   { key: 'all', label: '全部' },
   { key: 'running', label: '进行中', match: ['running', 'paused', 'pending'] },
   { key: 'completed', label: '已完成', match: ['completed'] },
   { key: 'failed', label: '失败', match: ['failed', 'completed_with_errors'] },
-  { key: 'cancelled', label: '已取消', match: ['cancelled'] },
-  { key: 'interrupted', label: '已中断', match: ['interrupted'] },
+  { key: 'other', label: '其他', title: '已取消 / 已中断', match: ['cancelled', 'interrupted'] },
 ];
-
-const STATUS_META = {
-  pending: { text: '等待中', cls: '' },
-  running: { text: '执行中', cls: 'badge-primary' },
-  paused: { text: '已暂停', cls: 'badge-warn' },
-  completed: { text: '已完成', cls: 'badge-success' },
-  completed_with_errors: { text: '部分失败', cls: 'badge-warn' },
-  failed: { text: '失败', cls: 'badge-error' },
-  cancelled: { text: '已取消', cls: '' },
-  interrupted: { text: '已中断', cls: 'badge-error' },
-};
 
 export async function render(ctx) {
   let list = [];
   let active = 'all';
 
   const listBox = h('div', {});
-  const tabs = h('div', { class: 'tabs' });
+  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': '按状态筛选' });
   // 「清理」两段式：第一次点变成「确认清理 N 条」，4 秒内再点才真删。
   // 侧边栏里没有原生确认框，做成按钮自己确认更稳，也不会误删
   let confirming = false;
   let confirmTimer = 0;
   const cleanBtn = h('button', { class: 'btn btn-sm', type: 'button' });
-  const hint = h('p', { class: 'page-hint', text: '' });
+  const hint = h('p', { class: 'page-hint', text: '', role: 'status', 'aria-live': 'polite' });
 
   const root = h('div', {}, [
     h('div', { class: 'page-head' }, [
@@ -62,11 +51,11 @@ export async function render(ctx) {
     const running = list.length - removable;
     clear(cleanBtn);
     if (confirming) {
-      cleanBtn.setAttribute('style', 'color:var(--c-error);border-color:var(--c-error)');
+      cleanBtn.className = 'btn btn-sm btn-danger';
       cleanBtn.append(document.createTextNode(`确认清理 ${removable} 条`));
       return;
     }
-    cleanBtn.setAttribute('style', '');
+    cleanBtn.className = 'btn btn-sm';
     cleanBtn.disabled = removable === 0;
     cleanBtn.title = removable === 0
       ? '没有可清理的记录'
@@ -112,13 +101,19 @@ export async function render(ctx) {
         : list.filter(task => (filter.match || []).includes(task.status)).length;
       tabs.append(h('button', {
         class: `tab ${active === filter.key ? 'is-active' : ''}`.trim(),
-        text: count ? `${filter.label} ${count}` : filter.label,
+        type: 'button',
+        role: 'tab',
+        title: filter.title || filter.label,
+        'aria-selected': String(active === filter.key),
         onclick: () => {
           active = filter.key;
           drawTabs();
           drawList();
         },
-      }));
+      }, [
+        filter.label,
+        count ? h('span', { class: 'tab-count', text: String(count) }) : null,
+      ]));
     });
   }
 
@@ -142,7 +137,6 @@ export async function render(ctx) {
 
     listBox.append(h('div', { class: 'card' }, rows.map(task => {
       const feature = getFeature(task.featureId);
-      const meta = STATUS_META[task.status] || { text: task.status, cls: '' };
       const success = Number(task.result?.success || 0);
       const failed = Number(task.result?.failed || 0);
       const done = Number(task.progress?.done || 0);
@@ -151,20 +145,18 @@ export async function render(ctx) {
         ? ` · ${done}/${total} 条${success || failed ? `（成功 ${success} / 失败 ${failed}）` : ''}`
         : (success || failed ? ` · 成功 ${success} / 失败 ${failed}` : '');
       const item = h('div', {
-        class: 'list-item',
-        style: 'cursor:pointer',
+        class: `list-item ${feature ? 'is-clickable' : ''}`.trim(),
         title: feature ? `打开「${feature.name}」` : '',
-        onclick: () => {
-          if (feature) ctx.navigate(`#/feature/${encodeURIComponent(task.featureId)}`);
-        },
+        ...(feature ? activateProps(() => ctx.navigate(`#/feature/${encodeURIComponent(task.featureId)}`)) : {}),
       }, [
         h('span', { class: 'feature-icon', style: 'width:26px;height:26px', html: icon(feature ? feature.icon : 'inbox') }),
         h('div', { class: 'list-item-main' }, [
           h('div', { class: 'list-item-title truncate', text: task.name || (feature ? feature.name : task.featureId) }),
           h('div', { class: 'list-item-sub truncate' },
             `${platformName(task.platformId || '')} · ${timeAgo(task.createdAt)}${countText}`),
+          inlineProgress(done, total, task.status === 'running'),
         ]),
-        h('span', { class: `badge ${meta.cls}`.trim(), text: meta.text }),
+        taskStatusBadge(task.status),
       ]);
       return item;
     })));

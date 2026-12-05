@@ -1,12 +1,4 @@
-/* 抖店 · 商品体检
- *
- * 「找问题 → 重做」这条链的两段都在这里：
- *   ① 罗盘导出：按预设把「商品」板块导出弹窗里的列勾好，一键导出（compass.js 在页面上跑）
- *   ② 体检：把导出的表拖进来，挑出该重做的链接，ID 直接写进旧链上新的输入
- *
- * 第一段要页面能力（点按钮、勾复选框），第二段只读本地文件。
- * 两段都很快，没有「跑一半要暂停」的场景，所以只声明 START，不声明 CANCEL/PAUSE。
- */
+/* 商品体检在后台逐页核对，侧栏承载条件、复核和交接。 */
 
 import { registerFeature, CAP } from '../../../core/feature-registry.js';
 
@@ -16,20 +8,20 @@ export default registerFeature({
   platformId: 'douyin',
   category: 'analyze',
   categoryLabel: '分析',
-  description: '按预设的周期和列导出罗盘商品明细。导入报表后按成交漏斗分四类，再抓商品管理名单核对：名单里有、报表没数据的补进「无数据」，报表有、名单没有的标出来一键剔除。',
+  description: '筛选上架满期的在售商品，按罗盘点击人数和订单数分类。复核低转化、低点击后，将选中商品导入旧链上新。',
   icon: 'search',
   status: 'available',
   legacyPanel: false,
   order: 15,
-  tags: ['罗盘导出', '低效链接', '商品ID'],
+  tags: ['电商罗盘', '在售商品', '双低', '旧链上新'],
   // 罗盘是另一个域，抖店页面识别规则里没有它，交给视图自己判断
   supportedPages: [],
   component: 'product-diagnose',
-  caps: [CAP.START],
+  caps: [CAP.START, CAP.PAUSE, CAP.RESUME],
   executor: null,
   steps: [
-    { key: 'export', title: '罗盘导出', hint: '应用统计周期和列设置，下载当前商品明细' },
-    { key: 'import', title: '导入与筛选', hint: '拖入罗盘导出，按预设自动筛一遍' },
-    { key: 'result', title: '结果与交接', hint: '核对商品管理名单，勾选链接导出或送去旧链上新' },
+    { key: 'scan', title: '开始体检', hint: '读取同店铺的在售名单和罗盘商品数据' },
+    { key: 'review', title: '复核名单', hint: '双低默认选中，按需勾选低转化和低点击' },
+    { key: 'handoff', title: '导入旧链上新', hint: '复查在售状态后送至确认页' },
   ],
 });

@@ -458,7 +458,7 @@ export async function render(ctx, feature) {
     const live = { status };
     latestLive = live;
 
-    const bar = h('div', { class: 'progress-bar' });
+    const bar = h('div', { class: `progress-bar ${info.running ? 'is-active' : ''}`.trim() });
     const fill = h('div', { class: 'progress-fill' });
     fill.style.width = `${info.percent}%`;
     bar.append(fill);

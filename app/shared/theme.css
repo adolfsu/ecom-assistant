@@ -5,6 +5,8 @@
  */
 
 :root {
+  color-scheme: light;
+
   --c-primary: #2563eb;
   --c-primary-hover: #1d4ed8;
   --c-primary-soft: #eff4ff;
@@ -12,11 +14,12 @@
   --c-card: #ffffff;
   --c-text: #1f2937;
   --c-muted: #6b7280;
-  --c-success: #16a34a;
+  /* 状态色按「浅底 + 小字」取深一档，保证文字对比度 ≥ 4.5:1 */
+  --c-success: #15803d;
   --c-success-soft: #ecfdf3;
-  --c-warn: #d97706;
+  --c-warn: #b45309;
   --c-warn-soft: #fffaeb;
-  --c-error: #dc2626;
+  --c-error: #b91c1c;
   --c-error-soft: #fef3f2;
   --c-border: #e5e7eb;
   --c-border-strong: #d1d5db;
@@ -38,9 +41,17 @@
   --sp-4: 16px;
   --sp-5: 20px;
   --sp-6: 24px;
+
+  /* 字号：11px 只给标注类信息，正文与可点击文字至少 12px */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 16px;
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
+
   --c-primary: #3b82f6;
   --c-primary-hover: #60a5fa;
   --c-primary-soft: #17233d;
@@ -74,13 +85,25 @@ body {
 body {
   background: var(--c-bg);
   color: var(--c-text);
-  font: 13px/1.5 "Microsoft YaHei", -apple-system, "Segoe UI", system-ui, sans-serif;
+  font: var(--fs-md)/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 a {
   color: var(--c-primary);
   text-decoration: none;
+}
+
+/* ---------- 键盘焦点：统一一圈主色描边，只在键盘操作时出现 ---------- */
+
+:where(button, a, [role="button"], [tabindex="0"], summary, select):focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--c-primary);
 }
 
 /* ---------- 图标 ---------- */
@@ -173,6 +196,14 @@ a {
   background: var(--c-hover);
   border-color: transparent;
   color: var(--c-text);
+}
+
+/* 危险操作的二次确认态（如「确认清理 N 条」） */
+.btn-danger,
+.btn-danger:hover {
+  border-color: var(--c-error);
+  background: var(--c-error-soft);
+  color: var(--c-error);
 }
 
 .btn-block {
@@ -422,8 +453,21 @@ textarea.input {
   display: none !important;
 }
 
+/* 执行中的旋转图标 */
+.spin svg {
+  animation: ec-spin 0.9s linear infinite;
+}
+
+@keyframes ec-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }

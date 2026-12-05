@@ -19,6 +19,8 @@ async function applyTheme() {
   const dark = mode === 'dark'
     || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  // 镜像给 theme-boot.js，下次打开首帧就是对的主题
+  try { localStorage.setItem('ecom.theme', mode || 'system'); } catch { /* 忽略 */ }
 }
 
 /**
@@ -95,18 +97,24 @@ async function renderQuick(current) {
   const box = qs('#quickBox');
   clear(box);
 
-  const favorites = await getFavorites();
+  const [favorites, recent] = await Promise.all([getFavorites(), read(KEYS.recent, [])]);
   const all = listFeatures({});
-  const preferred = all.filter(item => favorites.includes(item.featureId));
-  const rest = all.filter(item => !favorites.includes(item.featureId));
-  const items = [...preferred, ...rest].slice(0, 3);
+  const onCurrentPage = feature => Boolean(current.page
+    && current.platform?.platformId === feature.platformId
+    && feature.supportedPages.includes(current.page.key));
+  const ready = all.filter(onCurrentPage).map(item => item.featureId);
+  const order = new Set([...favorites, ...(Array.isArray(recent) ? recent : []), ...ready, ...all.map(item => item.featureId)]);
+  const items = [...order].map(getFeature).filter(Boolean).slice(0, 3);
 
   box.append(h('div', { class: 'quick-head' }, [
-    h('span', { class: 'quick-title', text: favorites.length ? '常用功能' : '功能' }),
+    h('span', { class: 'quick-title', text: '快捷入口' }),
     h('button', {
       class: 'btn btn-ghost btn-sm',
       onpointerdown: () => remember('#/features'),
-      onclick: () => openSidePanel(),
+      onclick: event => {
+        if (event.detail === 0) remember('#/features');
+        openSidePanel();
+      },
     }, ['全部', h('span', { html: icon('chevronRight') })]),
   ]));
 
@@ -117,19 +125,21 @@ async function renderQuick(current) {
 
   const list = h('div', { class: 'quick-list' });
   for (const feature of items) {
-    const ready = current.page && feature.supportedPages.includes(current.page.key);
     const hash = `#/feature/${encodeURIComponent(feature.featureId)}`;
     list.append(h('button', {
       class: 'quick-item',
       onpointerdown: () => remember(hash),
-      onclick: () => openSidePanel(),
+      onclick: event => {
+        if (event.detail === 0) remember(hash);
+        openSidePanel();
+      },
     }, [
       h('span', { class: 'quick-icon', html: icon(feature.icon) }),
       h('div', { class: 'quick-main' }, [
         h('div', { class: 'quick-name truncate', text: feature.name }),
         h('div', { class: 'quick-desc truncate', text: feature.description }),
       ]),
-      ready ? h('span', { class: 'dot dot-success', title: '当前页面可用' }) : null,
+      onCurrentPage(feature) ? h('span', { class: 'dot dot-success', title: '当前页面可用' }) : null,
       h('span', { class: 'i', html: icon('chevronRight') }),
     ]));
   }
@@ -142,7 +152,10 @@ async function bootstrap() {
   const settingsBtn = qs('#openSettings');
   settingsBtn.innerHTML = icon('settings');
   settingsBtn.addEventListener('pointerdown', () => remember('#/settings'));
-  settingsBtn.addEventListener('click', () => openSidePanel());
+  settingsBtn.addEventListener('click', event => {
+    if (event.detail === 0) remember('#/settings');
+    openSidePanel();
+  });
 
   qs('#openPanel').addEventListener('click', () => openSidePanel());
 

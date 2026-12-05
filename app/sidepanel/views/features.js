@@ -9,22 +9,17 @@ import { listFeatures, listCategories } from '../../../core/feature-registry.js'
 import { usablePlatforms } from '../../../core/platform-registry.js';
 import { featureCard, emptyState } from './components.js';
 
-// 筛选状态放模块级：切换页面回来时保留用户刚才的选择
-const state = {
-  keyword: '',
-  platformId: '',
-  category: '',
-  favoriteOnly: false,
+// 筛选状态放模块级：切换页面回来时保留用户刚才的选择。
+// 「功能」和「收藏」各存一份，互不串：进过收藏页再回功能中心，不会还停在「只看收藏」。
+const states = {
+  features: { keyword: '', platformId: '', category: '', favoriteOnly: false },
+  favorites: { keyword: '', platformId: '', category: '', favoriteOnly: true },
 };
 
 export function render(ctx) {
   // 「收藏」导航项复用本视图，只是把筛选条件锁定在收藏上
   const favoritesMode = ctx.route.name === 'favorites';
-  if (favoritesMode) {
-    state.favoriteOnly = true;
-    state.platformId = '';
-    state.category = '';
-  }
+  const state = favoritesMode ? states.favorites : states.features;
 
   const grid = h('div', { class: 'grid' });
   const countText = h('div', { class: 'section-desc' });
@@ -41,9 +36,16 @@ export function render(ctx) {
 
     clear(grid);
     if (!list.length) {
-      grid.append(emptyState('search', '没有匹配的功能', '换个关键词，或清空筛选条件'));
+      grid.append(state.favoriteOnly && !ctx.state.favorites.length
+        ? emptyState('star', '还没有收藏', '在功能中心点卡片右上角的星标，常用功能会集中到这里')
+        : emptyState('search', '没有匹配的功能', '换个关键词，或清空筛选条件'));
     } else {
-      list.forEach(feature => grid.append(featureCard(feature, ctx)));
+      // 收藏变化只重画卡片网格：搜索框保留焦点和输入内容；
+      // 不在「只看收藏」时连网格都不用重画，星标按钮自己会更新
+      const onFavoriteChange = () => {
+        if (state.favoriteOnly) draw();
+      };
+      list.forEach(feature => grid.append(featureCard(feature, ctx, { onFavoriteChange })));
     }
     countText.textContent = `共 ${list.length} 个功能`;
 
@@ -90,9 +92,11 @@ export function render(ctx) {
   const favToggle = h('button', {
     class: `chip ${state.favoriteOnly ? 'is-active' : ''}`.trim(),
     text: '只看收藏',
+    'aria-pressed': String(state.favoriteOnly),
     onclick: event => {
       state.favoriteOnly = !state.favoriteOnly;
       event.currentTarget.classList.toggle('is-active', state.favoriteOnly);
+      event.currentTarget.setAttribute('aria-pressed', String(state.favoriteOnly));
       draw();
     },
   });
@@ -117,7 +121,7 @@ export function render(ctx) {
         search,
       ]),
       chips,
-      h('div', { class: 'row row-between' }, [categoryChips, favToggle]),
+      h('div', { class: 'row row-between' }, [categoryChips, favoritesMode ? null : favToggle]),
     ]),
     h('div', { class: 'row row-between', style: 'margin:10px 0 8px' }, [countText]),
     grid,

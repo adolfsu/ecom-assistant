@@ -16,7 +16,7 @@ import { icon } from '../../shared/icons.js';
 import { KEYS, read, write, writeMany } from '../../shared/storage.js';
 import { parseWorkbook } from '../../shared/excel.js';
 import { downloadText } from '../../shared/download.js';
-import { stepper, sectionTitle, statusLine, setStatus, wizardFoot } from './wizard.js';
+import { stepper, sectionTitle, statusLine, setStatus, wizardFoot, bindDropzone } from './wizard.js';
 import { resetCache as resetSimilarPublish } from './feature-similar-publish.js';
 import { ensureScript } from '../../../core/page-bridge.js';
 import { activeTab, toTab, MSG } from '../../../core/message-bus.js';
@@ -634,24 +634,13 @@ export async function render(ctx, feature) {
       onkeydown: event => {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(); }
       },
-      ondragover: event => {
-        event.preventDefault();
-        zone.style.borderColor = 'var(--c-primary)';
-        zone.style.background = 'var(--c-primary-soft)';
-      },
-      ondragleave: () => { zone.style.borderColor = ''; zone.style.background = ''; },
-      ondrop: event => {
-        event.preventDefault();
-        zone.style.borderColor = '';
-        zone.style.background = '';
-        loadFile(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]);
-      },
     }, [
       h('span', { class: 'dropzone-icon', html: icon('upload', 'i-lg') }),
       h('div', { class: 'dropzone-title', text: '拖入电商罗盘 › 商品 的导出明细（.xlsx）' }),
       h('div', { class: 'dropzone-hint', text: '也可以点此选择文件，导入后开始分析商品链接。' }),
       fileInput,
     ]);
+    bindDropzone(zone, file => loadFile(file));
 
     const loaded = state.result
       ? h('div', { class: 'card', style: 'margin-top:12px' }, [

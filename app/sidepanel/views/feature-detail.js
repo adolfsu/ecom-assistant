@@ -9,7 +9,7 @@ import { h } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
 import { getFeature } from '../../../core/feature-registry.js';
 import { getPlatform } from '../../../core/platform-registry.js';
-import { platformName, statusBadge, emptyState } from './components.js';
+import { platformName, statusBadge, emptyState, favoriteButton } from './components.js';
 import { featureViews } from './feature-views.js';
 
 export async function render(ctx) {
@@ -18,7 +18,13 @@ export async function render(ctx) {
   if (!feature) {
     return h('div', {}, [
       h('div', { class: 'page-head' }, [
-        h('button', { class: 'btn btn-icon', onclick: () => ctx.navigate('#/features'), html: icon('arrowLeft') }),
+        h('button', {
+          class: 'btn btn-icon',
+          title: '返回',
+          'aria-label': '返回',
+          onclick: () => ctx.goBack('#/features'),
+          html: icon('arrowLeft'),
+        }),
         h('h1', { class: 'page-title', text: '功能不存在' }),
       ]),
       emptyState('alert', '找不到这个功能', `ID：${featureId || '（空）'}`),
@@ -26,21 +32,14 @@ export async function render(ctx) {
   }
 
   const platform = getPlatform(feature.platformId);
-  const favorite = ctx.state.favorites.includes(feature.featureId);
   const pageKey = feature.supportedPages[0];
   const page = platform && Array.isArray(platform.supportedPages)
     ? platform.supportedPages.find(item => item.key === pageKey)
     : null;
   const onRightPage = Boolean(ctx.target.page && feature.supportedPages.includes(ctx.target.page.key));
 
-  const favBtn = h('button', {
-    class: `fav-btn ${favorite ? 'is-on' : ''}`.trim(),
-    title: favorite ? '取消收藏' : '收藏',
-    onclick: async () => {
-      await ctx.toggleFavorite(feature.featureId);
-    },
-  });
-  favBtn.innerHTML = icon('star');
+  // 详情页不依赖收藏状态，星标原地更新即可，不必重绘（向导里填到一半的内容不受影响）
+  const favBtn = favoriteButton(feature, ctx, () => {});
 
   // 旧版面板暂时保留为回退入口：新界面万一卡住，用户还有一条能用的路
   const legacyBtn = feature.legacyPanel
@@ -54,8 +53,9 @@ export async function render(ctx) {
   const head = h('div', { class: 'page-head' }, [
     h('button', {
       class: 'btn btn-icon',
-      title: '返回功能中心',
-      onclick: () => ctx.navigate('#/features'),
+      title: '返回',
+      'aria-label': '返回',
+      onclick: () => ctx.goBack('#/features'),
       html: icon('arrowLeft'),
     }),
     h('div', { class: 'grow' }, [
