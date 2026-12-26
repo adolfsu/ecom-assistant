@@ -118,6 +118,80 @@ body {
   outline: none;
 }
 
+.image-download-flow {
+  max-width: 620px;
+}
+
+.image-download-intro {
+  margin: -6px 0 14px;
+}
+
+.image-download-field {
+  display: block;
+  margin: 12px 0;
+  color: var(--c-text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.image-download-links {
+  display: block;
+  min-height: 190px;
+  margin-top: 6px;
+  border: 2px solid var(--c-primary);
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 400;
+  resize: vertical;
+}
+
+.image-download-field .setting-desc {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+
+.image-download-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: var(--c-muted);
+  font-weight: 400;
+}
+
+.image-download-folder .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.image-download-field > .input {
+  display: block;
+  margin-top: 6px;
+}
+
+.image-download-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.image-download-actions .btn {
+  flex: 1;
+}
+
+.image-download-progress {
+  min-height: 20px;
+  margin-top: 10px;
+  color: var(--c-muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.image-download-progress.is-error {
+  color: var(--c-error);
+}
+
 /* ---------- 页面级通用 ---------- */
 
 .page-head {

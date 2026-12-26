@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "电商小助手",
-  "version": "2.11.0",
-  "description": "抖店经营工具：批量填充 SKU、旧链上新、裂变链接、商品体检和罗盘榜单自动翻页采集与导出。",
+  "version": "2.14.0",
+  "description": "电商经营工具：图片 ZIP 批量下载、填充 SKU、旧链上新、裂变链接、商品体检和罗盘榜单采集。",
   "permissions": [
     "activeTab",
     "alarms",
@@ -10,12 +10,18 @@
     "scripting",
     "tabs",
     "downloads",
-    "sidePanel"
+    "sidePanel",
+    "offscreen"
   ],
   "host_permissions": [
     "https://*.jinritemai.com/*",
     "https://*.douyin.com/*",
-    "https://*.xiaohongshu.com/*"
+    "https://*.xiaohongshu.com/*",
+    "*://*.alicdn.com/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "action": {
     "default_popup": "app/popup/index.html",

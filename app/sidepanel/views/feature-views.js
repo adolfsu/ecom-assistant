@@ -12,9 +12,11 @@ import { render as copyVariants } from './feature-copy-variants.js';
 import { render as productDiagnose } from './feature-health.js';
 
 import { render as ranking } from './feature-ranking.js';
+import { render as imageDownload } from './feature-image-download.js';
 
 export const featureViews = {
   ranking,
+  'image-download': imageDownload,
   'sku-fill': skuFill,
   'similar-publish': similarPublish,
   'copy-variants': copyVariants,

@@ -10,5 +10,6 @@ import './douyin/features/similar-publish.js';
 import './douyin/features/copy-variants.js';
 import './douyin/features/product-diagnose.js';
 import './douyin/features/ranking.js';
+import './common/features/image-download.js';
 
 export const REGISTRY_READY = true;

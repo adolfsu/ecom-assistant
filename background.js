@@ -10,8 +10,10 @@
 
 import { installHealth } from './app/shared/health-worker.js';
 import { installRanking } from './app/shared/ranking-worker.js';
+import { installImageDownloads } from './app/shared/image-download.js';
 installHealth();
 installRanking();
+installImageDownloads();
 
 const LIST_TAB_KEY = 'similarListTabId';
 const PENDING_KEY = 'similarPending';
@@ -443,7 +445,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   handleReleaseTab(tabId);
 });
 
-/** 让扩展图标直接打开侧边栏（面板不会因切换标签页而关闭）；浏览器不支持时静默跳过 */
+/** 点击扩展图标直接打开侧边栏 */
 function setupSidePanel() {
   if (chrome.sidePanel && chrome.sidePanel.setPanelBehavior) {
     chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
