@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小红书记录 · 电商小助手</title>
+<script src="../shared/theme-boot.js"></script><link rel="stylesheet" href="../shared/theme.css"><link rel="stylesheet" href="manage.css"></head>
+<body><main>
+<header><h1>小红书记录</h1><span id="space"></span></header>
+<section class="card">
+<div class="line"><label for="active">新笔记存入</label><select id="active"></select><button class="btn" id="add">新建分组</button><button class="btn shortcut-btn" id="shortcut" title="点击自定义记录快捷键">快捷键：Alt + S</button></div>
+<div class="line"><label for="scope">查看与导出</label><select id="scope"></select><input id="query" type="search" placeholder="搜索标题、作者、话题或来源" aria-label="搜索笔记"></div>
+<div class="line"><strong id="count"></strong><button class="btn btn-primary" id="pack">导出 AI 研究包</button><button class="btn" id="csv">CSV</button><button class="btn" id="json">JSON</button></div>
+</section>
+<nav><button id="notes">笔记管理</button><button id="topics">话题排行</button></nav>
+<div id="status" role="status"></div><div id="tools" class="line"></div><section id="list"></section>
+<footer><button class="btn danger" id="clear">清空全部小红书记录</button></footer>
+<dialog><form><h2></h2><div id="fields"></div><p role="alert"></p><div class="line"><button type="button" class="btn" id="cancel">取消</button><button class="btn btn-primary">确定</button></div></form></dialog>
+</main><script type="module" src="manage.js"></script></body></html>

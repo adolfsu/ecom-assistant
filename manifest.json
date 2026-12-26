@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "电商小助手",
-  "version": "2.8.3",
-  "description": "抖店经营工具：批量填充 SKU、旧链上新、裂变链接，以及按在售名单和罗盘数据自动分类的商品体检。",
+  "version": "2.11.0",
+  "description": "抖店经营工具：批量填充 SKU、旧链上新、裂变链接、商品体检和罗盘榜单自动翻页采集与导出。",
   "permissions": [
     "activeTab",
     "alarms",
@@ -14,7 +14,8 @@
   ],
   "host_permissions": [
     "https://*.jinritemai.com/*",
-    "https://*.douyin.com/*"
+    "https://*.douyin.com/*",
+    "https://*.xiaohongshu.com/*"
   ],
   "action": {
     "default_popup": "app/popup/index.html",
@@ -28,6 +29,11 @@
     "type": "module"
   },
   "content_scripts": [
+    {
+      "matches": ["https://*.xiaohongshu.com/*"],
+      "js": ["xhs/content.js"],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://*.jinritemai.com/*",

@@ -4,6 +4,7 @@ import { h, timeAgo } from '../../shared/dom.js';
 import { icon } from '../../shared/icons.js';
 import { listFeatures, getFeature } from '../../../core/feature-registry.js';
 import { listTasks } from '../../shared/tasks.js';
+import { exportBar } from '../../shared/xhs-export.js';
 import {
   featureCard, sectionHead, emptyState, platformName,
   taskStatusBadge, activateProps, inlineProgress,
@@ -11,8 +12,8 @@ import {
 
 export async function render(ctx) {
   const all = listFeatures({});
-  const favorites = listFeatures({ favoriteIds: ctx.state.favorites }).slice(0, 4);
-  const quick = favorites.length ? favorites : all.slice(0, 4);
+  const favorites = listFeatures({ favoriteIds: ctx.state.favorites }).slice(0, 6);
+  const quick = favorites.length ? favorites : all.slice(0, 6);
   const recent = ctx.state.recent
     .map(id => getFeature(id))
     .filter(Boolean)
@@ -85,6 +86,8 @@ export async function render(ctx) {
     quick.length
       ? h('div', { class: 'grid', style: 'margin-bottom:16px' }, quick.map(item => featureCard(item, ctx)))
       : emptyState('grid', '还没有可用的功能', '在 platforms/ 下注册功能后会出现在这里'),
+
+    exportBar(),
 
     recent.length ? [
       sectionHead('最近使用', '按最近打开排序'),

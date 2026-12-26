@@ -11,7 +11,10 @@ import { render as similarPublish } from './feature-similar-publish.js';
 import { render as copyVariants } from './feature-copy-variants.js';
 import { render as productDiagnose } from './feature-health.js';
 
+import { render as ranking } from './feature-ranking.js';
+
 export const featureViews = {
+  ranking,
   'sku-fill': skuFill,
   'similar-publish': similarPublish,
   'copy-variants': copyVariants,

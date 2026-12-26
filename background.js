@@ -9,7 +9,9 @@
  */
 
 import { installHealth } from './app/shared/health-worker.js';
+import { installRanking } from './app/shared/ranking-worker.js';
 installHealth();
+installRanking();
 
 const LIST_TAB_KEY = 'similarListTabId';
 const PENDING_KEY = 'similarPending';

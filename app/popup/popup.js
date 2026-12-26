@@ -159,6 +159,8 @@ async function bootstrap() {
 
   qs('#openPanel').addEventListener('click', () => openSidePanel());
 
+  const { exportBar } = await import('../shared/xhs-export.js');
+  qs('#quickBox').after(exportBar());
   const current = await renderTarget();
   await renderQuick(current);
 

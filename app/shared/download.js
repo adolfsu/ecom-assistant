@@ -9,6 +9,10 @@ export function downloadText(fileName, text, options = {}) {
   const bom = options.bom === false ? '' : '\ufeff';
   const mime = options.mime || 'text/csv;charset=utf-8';
   const blob = new Blob([bom + String(text ?? '')], { type: mime });
+  return downloadBlob(fileName || 'download.csv', blob);
+}
+
+export function downloadBlob(fileName, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

@@ -357,8 +357,9 @@ window.addEventListener('drop', event => {
 
 onTabsChanged(async () => {
   await refreshTarget();
-  // 体检使用自己的工作标签和批次订阅。标签更新不应打断侧栏里的复核和输入。
-  if (currentRoute.name === 'home' || (currentRoute.name === 'feature' && currentRoute.params.featureId !== 'douyin.product-diagnose')) draw();
+  // 体检有自己的批次订阅，榜单在点击读取时获取活动页。标签更新不应打断核对。
+  const keepView = ['douyin.product-diagnose', 'douyin.ranking'].includes(currentRoute.params.featureId);
+  if (currentRoute.name === 'home' || (currentRoute.name === 'feature' && !keepView)) draw();
 });
 
 // 收藏/任务数变化时同步界面
