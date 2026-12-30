@@ -2,6 +2,18 @@
 *.xlsx
 *.xls
 *.csv
+*.tsv
+*.db
+*.sqlite
+*.sqlite3
+*.zip
+*.7z
+*.crx
+*.pem
+*.key
+.env
+.env.*
+!.env.example
 
 # 本地测试与样本数据（含真实商品信息，不公开）
 /tests/
@@ -10,6 +22,12 @@
 *.log
 *.tmp
 *.bak
+*.patch
+/backups/
+/artifacts/
+/coverage/
+/dist/
+/build/
 
 # 系统文件
 .DS_Store

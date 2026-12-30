@@ -14,7 +14,7 @@ import { icon } from '../../shared/icons.js';
 import { KEYS, write, writeMany, readMany } from '../../shared/storage.js';
 import { parseWorkbook, describeRow } from '../../shared/excel.js';
 import {
-  fields, fieldLabel, bestHeaderIndex, mapColumns, mergeColumns,
+  fields, fieldLabel, bestHeaderIndex, detectHorizontalSkuLayout, mapColumns, mergeColumns,
   buildRecords, previewText,
 } from '../../shared/sku.js';
 import { copyWithFeedback } from '../../shared/clipboard.js';
@@ -43,6 +43,8 @@ function blankState() {
     fileName: '',
     sheetIndex: 0,
     headerIndex: 0,
+    horizontalPriceRow: '',
+    horizontalPriceLabel: '',
     columns: {},
     autoSplit: true,
     restored: false,
@@ -70,6 +72,9 @@ async function restore() {
     const rows = workbook[state.sheetIndex]?.rows || [];
     state.headerIndex = rows[Number(saved.header)] ? Number(saved.header) : bestHeaderIndex(rows);
     state.columns = mergeColumns(rows[state.headerIndex] || [], saved.columns || {});
+    const horizontal = detectHorizontalSkuLayout(rows, saved.horizontalPriceLabel || saved.horizontalPriceRow || '');
+    state.horizontalPriceRow = horizontal ? horizontal.price : '';
+    state.horizontalPriceLabel = horizontal ? String(rows[horizontal.price]?.[0] || '') : '';
     if (saved.autoSplit !== undefined) state.autoSplit = saved.autoSplit !== false;
 
     const savedStep = Number(saved.step);
@@ -110,6 +115,7 @@ export async function render(ctx, feature) {
       headerIndex: state.headerIndex,
       columns: state.columns,
       autoSplit: state.autoSplit,
+      horizontalPriceRow: state.horizontalPriceLabel || state.horizontalPriceRow,
     });
   }
 
@@ -121,6 +127,8 @@ export async function render(ctx, feature) {
       [KEYS.skuState]: {
         sheet: String(state.sheetIndex),
         header: String(state.headerIndex),
+        horizontalPriceRow: state.horizontalPriceRow,
+        horizontalPriceLabel: state.horizontalPriceLabel,
         columns: { ...state.columns },
         autoSplit: state.autoSplit,
         step: state.step,
@@ -221,6 +229,9 @@ export async function render(ctx, feature) {
     const rows = rowsOf();
     state.headerIndex = bestHeaderIndex(rows);
     state.columns = mapColumns(rows[state.headerIndex] || []);
+    const horizontal = detectHorizontalSkuLayout(rows);
+    state.horizontalPriceRow = horizontal ? horizontal.price : '';
+    state.horizontalPriceLabel = horizontal ? String(rows[horizontal.price]?.[0] || '') : '';
   }
 
   function stepImport() {
@@ -328,6 +339,74 @@ export async function render(ctx, feature) {
       sheetSelect.append(option);
     });
     sheetSelect.value = String(state.sheetIndex);
+
+    const horizontal = detectHorizontalSkuLayout(rows, state.horizontalPriceRow);
+    if (horizontal) {
+      const priceRowSelect = h('select', {
+        class: 'input',
+        onchange: event => {
+          state.horizontalPriceRow = event.target.value;
+          state.horizontalPriceLabel = String(rows[Number(event.target.value)]?.[0] || '');
+          persist().catch(() => {});
+          draw();
+        },
+      });
+      rows.forEach((row, index) => {
+        const label = describeRow(row) || '无标题';
+        priceRowSelect.append(new Option('第 ' + (index + 1) + ' 行 · ' + label, String(index)));
+      });
+      priceRowSelect.value = String(horizontal.price);
+
+      const autoSplit = h('input', {
+        type: 'checkbox',
+        onchange: event => {
+          state.autoSplit = Boolean(event.target.checked);
+          persist().catch(() => {});
+          draw();
+        },
+      });
+      autoSplit.checked = state.autoSplit;
+
+      const data = currentData();
+      const summary = h('div', {
+        class: 'status-line ' + (data.records.length ? (data.warnings.length ? 'is-warn' : 'is-ok') : 'is-warn'),
+        text: data.records.length
+          ? '识别到 ' + data.records.length + ' 条 SKU' + (data.warnings.length ? '，' + data.warnings.join('，') : '')
+          : '没有完整 SKU，请检查名称、编码和售价行。',
+      });
+      const nextBtn = h('button', {
+        class: 'btn btn-primary',
+        disabled: data.records.length === 0,
+        onclick: () => goStep(2),
+        text: data.records.length ? '下一步：预览 ' + data.records.length + ' 条' : '暂无可导入数据',
+      });
+
+      return h('div', {}, [
+        h('div', { class: 'card' }, [
+          sectionTitle('横向 SKU 模板', '已识别名称、编码和价格分布在不同行的模板，SKU 按列读取。'),
+          h('div', { class: 'form-row' }, [
+            h('label', { class: 'form-label', text: '工作表' }),
+            sheetSelect,
+          ]),
+          h('div', { class: 'form-row' }, [
+            h('label', { class: 'form-label', text: '售价来源行' }),
+            priceRowSelect,
+          ]),
+          h('div', { class: 'setting-desc', style: 'margin-top:6px' },
+            'SKU 名称第 ' + (horizontal.skuName + 1) + ' 行，货品编码第 ' + (horizontal.code + 1)
+              + ' 行；当前价格从「' + String(rows[horizontal.price]?.[0] || '第 ' + (horizontal.price + 1) + ' 行') + '」读取。'),
+          h('label', { class: 'check-row', style: 'margin-top:10px' }, [
+            autoSplit,
+            h('span', { text: '从 SKU 名称末尾自动拆分规格和数量' }),
+          ]),
+        ]),
+        h('div', { style: 'margin-top:12px' }, [summary]),
+        wizardFoot([
+          h('button', { class: 'btn', onclick: () => goStep(0), text: '上一步' }),
+          nextBtn,
+        ]),
+      ]);
+    }
 
     const headerSelect = h('select', {
       class: 'input',
@@ -452,7 +531,7 @@ export async function render(ctx, feature) {
       ? h('div', { class: 'table-wrap' }, [
         h('table', { class: 'preview-table' }, [
           h('thead', {}, [h('tr', {}, [
-            h('th', { text: '行' }),
+            h('th', { text: data.layout === 'horizontal' ? 'SKU 列' : '行' }),
             h('th', { text: 'SKU 名称' }),
             h('th', { text: '规格' }),
             h('th', { text: '数量' }),
@@ -460,7 +539,7 @@ export async function render(ctx, feature) {
             h('th', { text: '价格' }),
           ])]),
           h('tbody', {}, preview.map(record => h('tr', {}, [
-            h('td', { class: 'mono', text: String(record.sourceRow) }),
+            h('td', { class: 'mono', text: record.sourceColumn || String(record.sourceRow) }),
             h('td', { text: record.skuName }),
             h('td', { text: `${record.specValue}${record.specUnit}` }),
             h('td', { text: `${record.quantity}${record.quantityUnit}` }),
@@ -663,7 +742,7 @@ export async function render(ctx, feature) {
           h('span', { class: `dot ${item.ok ? 'dot-success' : 'dot-error'}`.trim() }),
           h('div', { class: 'result-main' }, [
             h('div', { class: 'result-title' }, [
-              h('span', { class: 'mono', text: `第 ${item.row} 行` }),
+              h('span', { class: 'mono', text: item.column ? `第 ${item.column} 列` : `第 ${item.row} 行` }),
               h('span', { class: 'truncate', text: item.skuName || '' }),
             ]),
             h('div', { class: 'result-sub', text: item.ok ? fillDetail(item) : fillFailure(item) }),

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "电商小助手",
-  "version": "2.14.0",
-  "description": "电商经营工具：图片 ZIP 批量下载、填充 SKU、旧链上新、裂变链接、商品体检和罗盘榜单采集。",
+  "version": "2.15.0",
+  "description": "电商经营工具：适配纵向与横向 SKU 表格、图片 ZIP 下载、旧链上新、裂变链接和商品分析。",
   "permissions": [
     "activeTab",
     "alarms",

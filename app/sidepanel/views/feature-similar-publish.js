@@ -178,7 +178,7 @@ export async function render(ctx, feature) {
       class: 'input',
       rows: '6',
       spellcheck: 'false',
-      placeholder: '3600000000000000001\n3600000000000000002',
+      placeholder: '100000000000000001\n100000000000000002',
       oninput: event => {
         state.idsText = event.target.value;
         refreshCount();

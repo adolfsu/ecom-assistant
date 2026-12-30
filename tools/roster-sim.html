@@ -67,19 +67,14 @@
 <script>
 const TOTAL = 250;
 const PAGE_SIZE = 100;
-const titles = [
-  '水草液肥鱼缸水草专用营养液草缸水草液肥颗粒肥泡肥综合液肥',
-  '鱼乐宝除氯气鱼缸净水剂硝化细菌水质稳定剂',
-  '净水剂水质专业澄清净化养鱼鱼缸净水鱼乐宝水质澄清',
-  '鱼缸净水片澄清净化水质除臭去腥水族箱鱼缸净水养鱼净水剂',
-  '【鱼缸专用净水片】清洁剂一滴净除臭去黄水浑浊水质净化',
-];
+// All sample names and identifiers are fictional.
+const titles = ['示例商品A', '示例商品B', '示例商品C'];
 
 /** 造一份像真页面的数据：250 条，第 3 页最后一条故意没有上架时间 */
 function productAt(index) {
   const day = 26 - (index % 20);
   return {
-    id: String(3826288202623700 + index),
+    id: String(1000000000000000 + index),
     title: titles[index % titles.length] + '（第' + (index + 1) + '件）',
     listedAt: index === TOTAL - 1 ? '' : `2026/11/${String(day).padStart(2, '0')} 05:58:54`,
     price: index % 2 ? '¥23.60 ~ ¥79.60' : '¥10.90 ~ ¥19.90',

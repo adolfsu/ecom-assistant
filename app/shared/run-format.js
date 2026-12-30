@@ -32,11 +32,12 @@ export function fillRunText(run, onlyFailed = false) {
   const results = Array.isArray(run?.results) ? run.results : [];
   const rows = results.filter(item => !onlyFailed || !item.ok);
   if (!rows.length) return '';
-  const lines = [onlyFailed ? '行号\tSKU名称\t失败原因' : '行号\tSKU名称\t结果\t说明'];
+  const lines = [onlyFailed ? '行/列\tSKU名称\t失败原因' : '行/列\tSKU名称\t结果\t说明'];
   for (const item of rows) {
+    const source = item.column || item.row;
     lines.push(onlyFailed
-      ? `${item.row}\t${item.skuName}\t${fillFailure(item)}`
-      : `${item.row}\t${item.skuName}\t${item.ok ? '成功' : '失败'}\t${item.ok ? fillDetail(item) : fillFailure(item)}`);
+      ? `${source}\t${item.skuName}\t${fillFailure(item)}`
+      : `${source}\t${item.skuName}\t${item.ok ? '成功' : '失败'}\t${item.ok ? fillDetail(item) : fillFailure(item)}`);
   }
   return lines.join('\n');
 }

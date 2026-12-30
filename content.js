@@ -730,13 +730,13 @@
       const results = {};
       let editor = findEditor();
       if (!editor) {
-        return { row: record.sourceRow, skuName: record.skuName, ok: false, results: { skuName: '打开编辑框后没能定位到它（结构识别失败）' } };
+        return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, results: { skuName: '打开编辑框后没能定位到它（结构识别失败）' } };
       }
       let fields;
       try {
         fields = editorFields(editor);
       } catch (error) {
-        return { row: record.sourceRow, skuName: record.skuName, ok: false, results: { skuName: error.message } };
+        return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, results: { skuName: error.message } };
       }
       for (const key of actions) {
         // 抖店在文本填满后会把占位提示隐藏，findEditor 的锚点随之消失；
@@ -745,23 +745,23 @@
           const next = findEditor() || (editor && editor.isConnected ? editor : null);
           if (!next) {
             results[key] = '页面重绘后没有找到规格编辑框（原节点已失效）';
-            return { row: record.sourceRow, skuName: record.skuName, ok: false, results };
+            return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, results };
           }
           editor = next;
           try {
             fields = editorFields(editor);
           } catch (error) {
             results[key] = error.message;
-            return { row: record.sourceRow, skuName: record.skuName, ok: false, results };
+            return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, results };
           }
         }
         results[key] = key === 'specUnit' || key === 'quantityUnit'
           ? await setDropdown(fields[key], record[key], key)
           : await setText(fields[key], record[key]);
-        if (results[key] !== '已填入') return { row: record.sourceRow, skuName: record.skuName, ok: false, results };
+        if (results[key] !== '已填入') return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, results };
       }
       if (!(await commitEditor())) {
-        return { row: record.sourceRow, skuName: record.skuName, ok: false, continue: false, results: { sku: '规格填写框没有收起（点空白处无效），已停止后续导入' } };
+        return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok: false, continue: false, results: { sku: '规格填写框没有收起（点空白处无效），已停止后续导入' } };
       }
       await sleep(260);
     }
@@ -770,6 +770,7 @@
     if (!row) {
       return {
         row: record.sourceRow,
+        column: record.sourceColumn,
         skuName: record.skuName,
         ok: false,
         continue: false,
@@ -780,7 +781,7 @@
     const pricing = await fillPriceAndCode(record);
     const ok = pricing.price === '已填入' && pricing.code === '已填入';
     showNotice(`${index + 1}/${total} ${record.skuName}\n价格：${pricing.price}\n编码：${pricing.code}`, !ok, 5000);
-    return { row: record.sourceRow, skuName: record.skuName, ok, continue: true, results: { sku: before ? '已存在' : '已创建', ...pricing } };
+    return { row: record.sourceRow, column: record.sourceColumn, skuName: record.skuName, ok, continue: true, results: { sku: before ? '已存在' : '已创建', ...pricing } };
   }
 
   async function batchFill(records, runId) {
@@ -799,7 +800,7 @@
         results.push(result);
         if (!result.continue) break;
       } catch (error) {
-        results.push({ row: records[index].sourceRow, skuName: records[index].skuName, ok: false, results: { error: error.message } });
+        results.push({ row: records[index].sourceRow, column: records[index].sourceColumn, skuName: records[index].skuName, ok: false, results: { error: error.message } });
         break;
       }
     }

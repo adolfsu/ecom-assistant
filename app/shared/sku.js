@@ -34,8 +34,70 @@ export function guessColumn(header, field) {
   return columnApi().guessColumn(header, field);
 }
 
+function normalizedLabel(value) {
+  return String(value ?? '').trim().toLocaleLowerCase().replace(/[\s：:（）()_-]/g, '');
+}
+
+const HORIZONTAL_LABELS = {
+  skuName: ['sku名称', 'sku名', '规格名称'],
+  code: ['货品编码', '商品编码', '商家编码', 'sku编码'],
+  price: ['顺手买一件定价', '售价', 'sku售价', '销售价', '价格'],
+};
+
+function columnName(index) {
+  let value = index + 1;
+  let name = '';
+  while (value > 0) {
+    const remainder = (value - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    value = Math.floor((value - 1) / 26);
+  }
+  return name;
+}
+
+/** Find templates where SKU names, codes and prices occupy separate rows. */
+export function detectHorizontalSkuLayout(rows, preferredPriceRow = '') {
+  const list = Array.isArray(rows) ? rows : [];
+  const layout = {};
+  for (const [field, labels] of Object.entries(HORIZONTAL_LABELS)) {
+    layout[field] = -1;
+    for (const label of labels) {
+      const match = list.findIndex(row => normalizedLabel(row?.[0]) === normalizedLabel(label));
+      if (match >= 0) {
+        layout[field] = match;
+        break;
+      }
+    }
+  }
+  if (layout.skuName < 0 || layout.code < 0 || layout.price < 0) return null;
+  let selectedPriceRow = -1;
+  if (typeof preferredPriceRow === 'string' && preferredPriceRow.trim() && !/^\d+$/.test(preferredPriceRow)) {
+    selectedPriceRow = list.findIndex(row => normalizedLabel(row?.[0]) === normalizedLabel(preferredPriceRow));
+  } else if (preferredPriceRow !== '') {
+    const rowIndex = Number(preferredPriceRow);
+    if (Number.isInteger(rowIndex) && rowIndex >= 0 && rowIndex < list.length) selectedPriceRow = rowIndex;
+  }
+  if (selectedPriceRow >= 0 && selectedPriceRow !== layout.skuName && selectedPriceRow !== layout.code) {
+    layout.price = selectedPriceRow;
+  }
+  if (new Set(Object.values(layout)).size !== Object.keys(layout).length) return null;
+
+  const skuColumns = [];
+  const nameRow = list[layout.skuName] || [];
+  for (let column = 1; column < nameRow.length; column++) {
+    if (String(nameRow[column] ?? '').trim()) {
+      skuColumns.push({ index: column, name: columnName(column) });
+    }
+  }
+  if (!skuColumns.length) return null;
+  if (!skuColumns.some(({ index }) => String(list[layout.price]?.[index] ?? '').trim())) return null;
+  return { ...layout, skuColumns };
+}
+
 /** 自动挑表头行：命中字段最多的一行 */
 export function bestHeaderIndex(rows) {
+  const horizontal = detectHorizontalSkuLayout(rows);
+  if (horizontal) return horizontal.skuName;
   const { headerScore } = columnApi();
   const list = Array.isArray(rows) ? rows : [];
   return list.reduce((best, row, index) => (headerScore(row) > headerScore(list[best] || []) ? index : best), 0);
@@ -78,37 +140,50 @@ export function mergeColumns(headerRow, saved = {}) {
  *   splitCount: number, splitErrors: {row:number, reason:string}[], warnings: string[]
  * }}
  */
-export function buildRecords({ rows, headerIndex, columns, autoSplit = true }) {
+export function buildRecords({ rows, headerIndex, columns, autoSplit = true, horizontalPriceRow = '' }) {
   const list = Array.isArray(rows) ? rows : [];
   const start = Math.max(0, Number(headerIndex) || 0);
   const mapping = columns || {};
+  const horizontal = detectHorizontalSkuLayout(list, horizontalPriceRow);
   const parser = globalThis.SkuNameParser || null;
   const splitErrors = [];
   let splitCount = 0;
 
-  const candidates = list.slice(start + 1).map((row, index) => {
-    const record = { sourceRow: start + index + 2 };
-    for (const field of fields()) {
-      const column = mapping[field];
-      record[field] = column === '' || column === undefined || column === null
-        ? ''
-        : String(row[Number(column)] ?? '').trim();
-    }
-    return record;
-  }).filter(record => {
-    const hasName = String(record.skuName ?? '').trim();
-    const hasCodeOrPrice = String(record.code ?? '').trim() || String(record.price ?? '').trim();
-    return Boolean(hasName && hasCodeOrPrice);
-  });
+  const candidates = horizontal
+    ? horizontal.skuColumns.map(({ index, name }) => ({
+      sourceRow: horizontal.skuName + 1,
+      sourceColumn: name,
+      skuName: String(list[horizontal.skuName]?.[index] ?? '').trim(),
+      code: String(list[horizontal.code]?.[index] ?? '').trim(),
+      price: String(list[horizontal.price]?.[index] ?? '').trim(),
+      specValue: '',
+      specUnit: '',
+      quantity: '',
+      quantityUnit: '',
+    })).filter(record => record.skuName)
+    : list.slice(start + 1).map((row, index) => {
+      const record = { sourceRow: start + index + 2 };
+      for (const field of fields()) {
+        const column = mapping[field];
+        record[field] = column === '' || column === undefined || column === null
+          ? ''
+          : String(row[Number(column)] ?? '').trim();
+      }
+      return record;
+    }).filter(record => {
+      const hasName = String(record.skuName ?? '').trim();
+      const hasCodeOrPrice = String(record.code ?? '').trim() || String(record.price ?? '').trim();
+      return Boolean(hasName && hasCodeOrPrice);
+    });
 
   const mapped = candidates.map(record => {
     if (!autoSplit) return record;
     if (!parser) {
-      splitErrors.push({ row: record.sourceRow, reason: '拆分模块没有加载（parser.js）' });
+      splitErrors.push({ row: record.sourceRow, column: record.sourceColumn, reason: '拆分模块没有加载（parser.js）' });
       return record;
     }
     const result = parser.applyToRecord(record);
-    if (result.error) splitErrors.push({ row: record.sourceRow, reason: result.error });
+    if (result.error) splitErrors.push({ row: record.sourceRow, column: record.sourceColumn, reason: result.error });
     else if (result.split) splitCount++;
     return result.record;
   });
@@ -121,7 +196,17 @@ export function buildRecords({ rows, headerIndex, columns, autoSplit = true }) {
   if (skipped) warnings.push(`已跳过 ${skipped} 行字段不全`);
   if (invalidPrice) warnings.push(`${invalidPrice} 行售价为 0 或无效`);
 
-  return { records, scanned: candidates.length, skipped, invalidPrice, splitCount, splitErrors, warnings };
+  return {
+    records,
+    scanned: candidates.length,
+    skipped,
+    invalidPrice,
+    splitCount,
+    splitErrors,
+    warnings,
+    layout: horizontal ? 'horizontal' : 'rows',
+    horizontal,
+  };
 }
 
 /** 首条预览文案（与旧面板一致，便于对照排查） */
